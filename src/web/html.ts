@@ -2,6 +2,7 @@
 // one brand language: Board green for structure, Chalk lime as accent, Paper as the page.
 // Coach Health adds a calmer health palette and a few depth effects. See docs/DESIGN_SYSTEM.md.
 import { icon, type IconName } from "./icons";
+import { BRAND, logoSvg, TILE_RADIUS } from "./brand";
 
 export function esc(value: unknown): string {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -66,8 +67,7 @@ a{color:inherit}
 .brand-lockup{display:flex;align-items:center;gap:10px;padding:4px 8px;text-decoration:none}
 .brand-lockup strong{display:block;font:700 16px/1.2 var(--font-display);letter-spacing:-.02em}
 .brand-lockup small{display:block;color:var(--color-text-muted);font-size:var(--text-xs)}
-.brand-mark{display:inline-grid;place-items:center;width:32px;height:32px;padding:2px;border-radius:var(--radius-md);background:var(--color-accent);color:var(--color-brand);
-  box-shadow:0 1px 0 rgba(255,255,255,.6) inset,0 4px 10px -4px rgba(30,42,36,.5)}
+.brand-mark{display:inline-grid;flex:none;width:32px;height:32px;border-radius:22.5%;box-shadow:0 4px 10px -4px rgba(30,42,36,.5)}
 .nav{display:grid;gap:2px}
 .nav a{display:flex;align-items:center;gap:10px;min-height:40px;padding:8px 10px;border-radius:var(--radius-md);color:var(--color-text-secondary);
   font-size:var(--text-base);font-weight:500;text-decoration:none;transition:background-color var(--duration),color var(--duration)}
@@ -302,15 +302,10 @@ const NAV_MORE: NavItem[] = [
   { href: "/privacy", label: "导出与删除", icon: "shield" },
 ];
 
-/** Coach Health mark: Coachchalk's tally strokes with the cross stroke drawn as a pulse line. */
+/** Coach Health mark: the same tile as the home-screen icon, so the app and the icon match. */
 export function brandMark(size = 32) {
-  return `<span class="brand-mark" style="width:${size}px;height:${size}px" aria-hidden="true"><svg viewBox="0 0 64 64" width="100%" height="100%">
-<g stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
-<line x1="18" y1="17" x2="18" y2="47"/><line x1="30" y1="17" x2="30" y2="47"/><line x1="42" y1="17" x2="42" y2="47"/>
-<polyline points="9,38 22,38 27,28 34,46 39,33 55,33"/></g></svg></span>`;
+  return `<span class="brand-mark" style="width:${size}px;height:${size}px" aria-hidden="true">${logoSvg({ radius: TILE_RADIUS }).replace("<svg ", '<svg width="100%" height="100%" ')}</span>`;
 }
-
-export const FAVICON = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#1E2A24"/><rect x="8" y="8" width="48" height="48" rx="11" fill="#C8F169"/><g stroke="#1E2A24" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" fill="none"><line x1="21" y1="19" x2="21" y2="45"/><line x1="32" y1="19" x2="32" y2="45"/><line x1="43" y1="19" x2="43" y2="45"/><polyline points="13,38 24,38 28,30 34,44 38,34 51,34"/></g></svg>`)}`;
 
 export interface PageOptions { path: string; subtitle?: string; actions?: string }
 
@@ -319,7 +314,11 @@ export function page(title: string, body: string, opts: PageOptions = { path: ""
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f3f1e7"><title>${esc(title)} · Coach Health</title>
-<link rel="icon" href="${FAVICON}"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="${BRAND.shortName}"><meta name="application-name" content="${BRAND.shortName}">
+<meta name="apple-mobile-web-app-status-bar-style" content="default"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="${FONTS}"><style>${CSS}</style></head><body>
 <aside class="sidebar" aria-label="主导航">
   <a class="brand-lockup" href="/">${brandMark()}<div><strong>Coach Health</strong><small>by Coachchalk</small></div></a>
