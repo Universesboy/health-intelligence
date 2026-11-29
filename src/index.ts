@@ -9,11 +9,15 @@ import { recomputeAll } from "./jobs/derived";
 import { esc, page } from "./web/html";
 import { icon } from "./web/icons";
 import { registerPages } from "./web/pages";
+import { registerBrandRoutes } from "./web/brand-routes";
 export { RED_FLAGS } from "./web/pages";
 
 const app = new Hono<AppEnv>();
 
 app.get("/healthz", (c) => c.text("ok"));
+
+// Icons and the web app manifest carry no personal data; serve them before the Access check.
+registerBrandRoutes(app);
 
 // ---------- Machine ingest (bearer token per source; no Access cookie) ----------
 app.post("/ingest/hae", requireSourceToken, async (c) => {
