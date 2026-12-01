@@ -6,6 +6,13 @@
 
 - **Coachchalk → Health：教学工时**（`HealthWorkFeed.dailySummary`，Service Binding RPC）。教练在 Coachchalk「工时」页手动打开共享；每次读取写入 Coachchalk 的 `data_access_log`；未授权时 Health 保留已有数据，不把“读取失败”当成“没有工作”。
 
+- **Health → Time Pilot：每日恢复摘要**（`TimePilotRecoveryFeed.dailyStatus({from, to, purpose})`，Service Binding RPC，Time Pilot 绑定 `health-intelligence` 的这个入口）。
+  - 默认关闭：在 Coach Health「导出与删除」页（`/privacy`）打开「允许 Time Pilot 读取恢复摘要」，存在 `app_grants`。
+  - 每天只返回 `level`（`good` 良好 / `watch` 留意 / `insufficient` 数据不足）和一句不含数字的原因；不返回任何数值、基线或签到内容。今天之后的日子不返回。一次最多 31 天。
+  - 判断：睡眠（设备优先，否则自填）比 28 天中位数少 1 小时以上或不足 6 小时、自评恢复 ≤ 2、静息心率高于基线（中位数 + max(5, 2×1.4826×MAD)）、HRV 低于基线（中位数 − max(8, 2×1.4826×MAD)）、近 7 天 / 28 天负荷比 > 1.3，任一成立即「留意」；可用信号少于 2 个为「数据不足」。基线需满 14 天才参与比较。
+  - 每次读取（含被拒绝、请求无效）写入只追加的 `data_access_log`（触发器禁止改删），`/privacy` 显示最近 10 条。
+  - 返回 `timeZone`，调用方应确认与自己的排程时区一致再按日期使用。
+
 ## 下一步（按顺序，每一步都需要用户明确授权）
 
 1. **Health → Coachchalk：今日恢复摘要（只给自己）**
