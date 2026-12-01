@@ -10,7 +10,7 @@ import { esc, page } from "./web/html";
 import { icon } from "./web/icons";
 import { registerPages } from "./web/pages";
 import { registerBrandRoutes } from "./web/brand-routes";
-import { setSharing, sharingState } from "./lib/recovery";
+import { registerSharing, sharingCard } from "./web/sharing";
 export { RED_FLAGS } from "./web/pages";
 export { TimePilotRecoveryFeed } from "./feed";
 
@@ -40,6 +40,7 @@ async function getAll<T>(db: D1Database, sql: string, ...params: unknown[]) {
 }
 
 registerPages(app);
+registerSharing(app);
 app.get("/quality", (c) => c.redirect("/data", 301));
 app.post("/checkin", (c) => c.redirect("/", 303)); // old form; the check-in now lives on /checkin/quick
 
@@ -115,20 +116,9 @@ const EXPORT_TABLES = ["sources", "observations", "sleep_sessions", "workouts", 
 /** Kept on "delete all": the access log is append-only (it records who read what), and grants are settings. */
 const KEEP_ON_DELETE = new Set(["sources", "app_grants", "data_access_log"]);
 
-const RESULT_ZH: Record<string, string> = { ok: "已读取", not_granted: "已拒绝（未开启）", invalid_request: "请求无效", error: "出错" };
-
 app.get("/privacy", async (c) => {
   const sources = await getAll<{ id: string; name: string }>(c.env.DB, "SELECT id, name FROM sources ORDER BY created_at");
-  const share = await sharingState(c.env.DB);
-  const sharing = `<section class="card" id="sharing"><div class="card-head"><div><h2>${icon("shield", 18)} 与 Time Pilot 共享恢复摘要</h2>
-<p>打开后，Time Pilot 每天只能读到一个词（良好 / 留意 / 数据不足）和一句原因，用来在恢复差的日子少排深度工作。不会给出任何数值、睡眠时长、心率或签到内容。默认关闭，随时可以关。</p></div>
-<span class="badge ${share.on ? "success" : "neutral"}">${share.on ? "已开启" : "已关闭"}</span></div>
-<form method="post" action="/sharing/time-pilot" class="actions"><input type="hidden" name="on" value="${share.on ? "0" : "1"}">
-<button class="btn ${share.on ? "secondary" : "primary"}">${share.on ? "关闭共享" : "允许 Time Pilot 读取恢复摘要"}</button>
-${share.on && share.grantedAt ? `<span class="hint">开启于 ${esc(share.grantedAt.slice(0, 16).replace("T", " "))} UTC</span>` : ""}</form>
-<h3 class="small" style="margin:16px 0 8px">最近的读取记录</h3>${share.reads.length ? `<ul class="list">${share.reads.map((r) => `<li><span class="ico">${icon("file", 16)}</span>
-<div><strong>${esc(r.at.slice(0, 16).replace("T", " "))} UTC · ${esc(RESULT_ZH[r.result] ?? r.result)}</strong><span class="sub">${esc(r.range_from ?? "—")} 至 ${esc(r.range_to ?? "—")} · ${r.days} 天 · ${esc(r.purpose ?? "未说明用途")}</span></div><span></span></li>`).join("")}</ul>`
-    : '<p class="empty">还没有读取记录</p>'}<p class="hint">每一次读取（包括被拒绝的）都会记在这里，记录不能修改或删除。</p></section>`;
+  const sharing = await sharingCard(c.env.DB);
   return c.html(page("导出与删除", `${sharing}<section class="card"><div class="card-head"><div><h2>${icon("shield", 18)} 你的数据</h2><p>只有你能访问（Cloudflare Access 登录）。默认不与 Coachchalk、Time Pilot、教练、学生或家长共享。</p></div></div>
 <div class="actions"><a class="btn primary" href="/export.json">下载全部数据（JSON）</a><span class="hint">令牌哈希不会被导出。原始数据包以 AES-256-GCM 加密保存在 R2。</span></div></section>
 <form class="card" method="post" action="/delete" style="border-color:var(--color-danger-border)"><div class="card-head"><div><h2>删除数据</h2><p>永久删除，无法恢复</p></div></div>
@@ -136,18 +126,6 @@ ${share.on && share.grantedAt ? `<span class="hint">开启于 ${esc(share.grante
 ${sources.map((s) => `<option value="source:${esc(s.id)}">只删除来自「${esc(s.name)}」的数据</option>`).join("")}</select></label>
 <label class="field">输入 DELETE 确认<input name="confirm" autocomplete="off"></label></div>
 <div class="actions" style="margin-top:12px"><button class="btn danger">永久删除</button></div></form>`, { path: "/privacy", subtitle: "设置" }));
-});
-
-app.post("/sharing/time-pilot", async (c) => {
-  // Same-origin form only: a page elsewhere must not be able to switch sharing on.
-  // Origin must match; without one, the browser's Sec-Fetch-Site must say same-origin.
-  const origin = c.req.header("origin");
-  const sameOrigin = origin ? origin === new URL(c.req.url).origin : c.req.header("sec-fetch-site") === "same-origin";
-  if (!sameOrigin) return c.text("Forbidden", 403);
-  const form = await c.req.parseBody();
-  if (form.on !== "1" && form.on !== "0") return c.text("Bad request", 400);
-  await setSharing(c.env.DB, form.on === "1");
-  return c.redirect("/privacy#sharing", 303);
 });
 
 app.get("/export.json", async (c) => {

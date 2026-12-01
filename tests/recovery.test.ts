@@ -13,10 +13,9 @@ function setup() {
   const { raw, d1 } = memoryD1();
   const metric = raw.prepare("INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at) VALUES (?, ?, ?, 'x', 1, 'now')");
   /** `count` days of `metric` = `value` ending the day before `date`. */
-  const history = (metric: string, date: string, value: number, count: number) => {
-    for (let i = 1; i <= count; i++) metric_(addDays(date, -i), metric, value);
+  const history = (name: string, date: string, value: number, count: number) => {
+    for (let i = 1; i <= count; i++) metric.run(addDays(date, -i), name, value);
   };
-  const metric_ = (d: string, m: string, v: number) => metric.run(d, m, v);
   const env = { DB: d1, LOCAL_TIME_ZONE: tz, AUTH_MODE: "dev-insecure", RAW_ENCRYPTION_KEY: "0".repeat(64) } as unknown as Env;
   return { raw, d1, env, metric, history };
 }
@@ -85,6 +84,18 @@ describe("recovery feed", () => {
     expect(result.ok && result.days[0]).toEqual({ date: "2026-11-10", level: "watch", reason: "静息心率高于平时" });
   });
 
+  it("uses self-reported sleep and its baseline until the device baseline has formed", async () => {
+    const { env, d1, metric, history } = setup();
+    await setSharing(d1, true, NOW);
+    history("sleep_hours_self", "2026-12-01", 8, 20);
+    history("sleep_hours_device", "2026-12-01", 7.8, 3);
+    metric.run("2026-12-01", "sleep_hours_device", 6.2);
+    metric.run("2026-12-01", "sleep_hours_self", 6.3);
+    metric.run("2026-12-01", "readiness", 4);
+    const result = await readRecoveryFeed(env, { from: "2026-12-01", to: "2026-12-01" }, NOW);
+    expect(result.ok && result.days[0]!.reason).toBe("睡眠明显少于平时");
+  });
+
   it("ignores a baseline that is still forming", async () => {
     const { env, d1, metric, history } = setup();
     await setSharing(d1, true, NOW);
@@ -138,6 +149,13 @@ describe("/privacy sharing switch", () => {
     expect((await post(env, "0")).status).toBe(403); // neither Origin nor Sec-Fetch-Site
     expect((await post(env, "0", undefined, "cross-site")).status).toBe(403);
     expect((await post(env, "0", undefined, "same-origin")).status).toBe(303);
+    // Older browsers send neither header on a same-origin form; a matching Referer is enough then.
+    const viaReferer = (referer: string) => app.fetch(new Request("http://localhost/sharing/time-pilot", {
+      method: "POST", body: new URLSearchParams({ on: "1" }), headers: { "content-type": "application/x-www-form-urlencoded", referer },
+    }), env, ctx);
+    expect((await viaReferer("https://evil.example/privacy")).status).toBe(403);
+    expect((await viaReferer("http://localhost/privacy")).status).toBe(303);
+    await post(env, "0", "http://localhost");
     expect(raw.prepare("SELECT revoked_at IS NOT NULL AS off FROM app_grants").get()).toEqual({ off: 1 });
     expect((await post(env, "yes", "http://localhost")).status).toBe(400);
   });
