@@ -140,8 +140,10 @@ ${sources.map((s) => `<option value="source:${esc(s.id)}">只删除来自「${es
 
 app.post("/sharing/time-pilot", async (c) => {
   // Same-origin form only: a page elsewhere must not be able to switch sharing on.
+  // Origin must match; without one, the browser's Sec-Fetch-Site must say same-origin.
   const origin = c.req.header("origin");
-  if (origin && origin !== new URL(c.req.url).origin) return c.text("Forbidden", 403);
+  const sameOrigin = origin ? origin === new URL(c.req.url).origin : c.req.header("sec-fetch-site") === "same-origin";
+  if (!sameOrigin) return c.text("Forbidden", 403);
   const form = await c.req.parseBody();
   if (form.on !== "1" && form.on !== "0") return c.text("Bad request", 400);
   await setSharing(c.env.DB, form.on === "1");

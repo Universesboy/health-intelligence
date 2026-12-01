@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import app, { TimePilotRecoveryFeed } from "../src/index";
 import { classifyDay, readRecoveryFeed, setSharing, type DaySignals } from "../src/lib/recovery";
 import { memoryD1 } from "./helpers/d1";
+import { addDays } from "../src/lib/time";
 import type { Env } from "../src/env";
 
 const tz = "America/Vancouver";
@@ -11,9 +12,13 @@ const none: DaySignals = { sleepHours: null, sleepMedian: null, readiness: null,
 function setup() {
   const { raw, d1 } = memoryD1();
   const metric = raw.prepare("INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at) VALUES (?, ?, ?, 'x', 1, 'now')");
-  const base = raw.prepare("INSERT INTO baselines (metric, as_of_date, window_days, median, mad, n, computed_at) VALUES (?, ?, 28, ?, ?, ?, 'now')");
+  /** `count` days of `metric` = `value` ending the day before `date`. */
+  const history = (metric: string, date: string, value: number, count: number) => {
+    for (let i = 1; i <= count; i++) metric_(addDays(date, -i), metric, value);
+  };
+  const metric_ = (d: string, m: string, v: number) => metric.run(d, m, v);
   const env = { DB: d1, LOCAL_TIME_ZONE: tz, AUTH_MODE: "dev-insecure", RAW_ENCRYPTION_KEY: "0".repeat(64) } as unknown as Env;
-  return { raw, d1, env, metric, base };
+  return { raw, d1, env, metric, history };
 }
 
 describe("classifyDay", () => {
@@ -50,9 +55,9 @@ describe("recovery feed", () => {
   });
 
   it("returns one word and a reason per past day, nothing else", async () => {
-    const { env, d1, raw, metric, base } = setup();
+    const { env, d1, raw, metric, history } = setup();
     await setSharing(d1, true, NOW);
-    base.run("sleep_hours_device", "2026-11-20", 7.5, 0.4, 20);
+    history("sleep_hours_device", "2026-11-29", 7.5, 20);
     metric.run("2026-11-30", "sleep_hours_device", 7.6);
     metric.run("2026-11-30", "readiness", 4);
     metric.run("2026-12-01", "sleep_hours_device", 5.9);
@@ -70,10 +75,20 @@ describe("recovery feed", () => {
     expect(raw.prepare("SELECT result, days FROM data_access_log").all()).toEqual([{ result: "ok", days: 3 }]);
   });
 
-  it("ignores a baseline that is still forming", async () => {
-    const { env, d1, metric, base } = setup();
+  it("compares each past day with its own 28 days, without stored baselines", async () => {
+    const { env, d1, metric, history } = setup();
     await setSharing(d1, true, NOW);
-    base.run("sleep_hours_device", "2026-11-20", 8.5, 0.4, 5);
+    history("resting_heart_rate", "2026-11-10", 52, 20);
+    metric.run("2026-11-10", "resting_heart_rate", 61);
+    metric.run("2026-11-10", "sleep_hours_self", 7.5);
+    const result = await readRecoveryFeed(env, { from: "2026-11-10", to: "2026-11-10" }, NOW);
+    expect(result.ok && result.days[0]).toEqual({ date: "2026-11-10", level: "watch", reason: "静息心率高于平时" });
+  });
+
+  it("ignores a baseline that is still forming", async () => {
+    const { env, d1, metric, history } = setup();
+    await setSharing(d1, true, NOW);
+    history("sleep_hours_device", "2026-12-01", 8.5, 5);
     metric.run("2026-12-01", "sleep_hours_device", 7);
     metric.run("2026-12-01", "readiness", 4);
     const result = await readRecoveryFeed(env, { from: "2026-12-01", to: "2026-12-01" }, NOW);
@@ -107,9 +122,9 @@ describe("recovery feed", () => {
 
 describe("/privacy sharing switch", () => {
   const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
-  const post = (env: Env, on: string, origin?: string) => app.fetch(new Request("http://localhost/sharing/time-pilot", {
+  const post = (env: Env, on: string, origin?: string, site?: string) => app.fetch(new Request("http://localhost/sharing/time-pilot", {
     method: "POST", body: new URLSearchParams({ on }),
-    headers: { "content-type": "application/x-www-form-urlencoded", ...(origin ? { origin } : {}) },
+    headers: { "content-type": "application/x-www-form-urlencoded", ...(origin ? { origin } : {}), ...(site ? { "sec-fetch-site": site } : {}) },
   }), env, ctx);
 
   it("shows off by default, turns on and off, and refuses other origins", async () => {
@@ -120,8 +135,10 @@ describe("/privacy sharing switch", () => {
     expect(raw.prepare("SELECT COUNT(*) AS n FROM app_grants").get()).toEqual({ n: 0 });
     expect((await post(env, "1", "http://localhost")).status).toBe(303);
     expect(await (await app.fetch(new Request("http://localhost/privacy"), env, ctx)).text()).toContain("已开启");
-    expect((await post(env, "0")).status).toBe(303);
+    expect((await post(env, "0")).status).toBe(403); // neither Origin nor Sec-Fetch-Site
+    expect((await post(env, "0", undefined, "cross-site")).status).toBe(403);
+    expect((await post(env, "0", undefined, "same-origin")).status).toBe(303);
     expect(raw.prepare("SELECT revoked_at IS NOT NULL AS off FROM app_grants").get()).toEqual({ off: 1 });
-    expect((await post(env, "yes")).status).toBe(400);
+    expect((await post(env, "yes", "http://localhost")).status).toBe(400);
   });
 });

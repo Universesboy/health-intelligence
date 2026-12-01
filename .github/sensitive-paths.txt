@@ -7,6 +7,8 @@ src/lib/access-jwt.ts          # Cloudflare Access JWT 校验
 src/lib/crypto.ts              # 令牌哈希
 src/ingest/                    # 外部数据入口（Health Auto Export）
 src/jobs/coachchalk.ts         # 读取 Coachchalk 工时（跨应用 Feed，EXP-0004）
+src/feed.ts                    # 给 Time Pilot 的恢复摘要 RPC 入口（跨应用 Feed）
+src/lib/recovery.ts            # 恢复摘要的授权检查、返回内容和读取日志
 
 # 数据库：迁移上线后难以撤回（EXP-0008）
 migrations/                    # D1 迁移 SQL

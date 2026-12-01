@@ -4,6 +4,7 @@
 //
 // Off by default. The user turns sharing on in /privacy (app_grants), and every read, allowed or
 // refused, is a row in data_access_log.
+import { baseline } from "./stats";
 import { addDays, localDate } from "./time";
 
 export const RECOVERY_FEED_SCHEMA_VERSION = 1;
@@ -78,35 +79,36 @@ function spanDays(from: string, to: string) {
 }
 
 type Row = { local_date: string; metric: string; value: number };
-type BaseRow = { metric: string; as_of_date: string; median: number | null; mad: number | null; n: number };
+
+/** Days of history a day is compared with (the 28 days before it, as in jobs/derived.ts). */
+const BASELINE_DAYS = 28;
 
 /**
  * Levels for the days in [from, to] that are not in the future. Days after today are left out:
- * nothing is known about them yet.
+ * nothing is known about them yet. Today's level can change as the day's data arrives.
  */
 export async function recoveryDays(db: D1Database, from: string, to: string, today: string): Promise<RecoveryDay[]> {
   const last = to < today ? to : today;
   if (last < from) return [];
   const metrics = ["sleep_hours_device", "sleep_hours_self", "readiness", "resting_heart_rate", "hrv_sdnn"];
-  const [values, bases, loads] = await Promise.all([
+  const [values, loads] = await Promise.all([
+    // The range plus the 28 days before it, so each day gets a baseline of its own.
     db.prepare(`SELECT local_date, metric, value FROM daily_metrics WHERE local_date >= ? AND local_date <= ? AND metric IN (${metrics.map(() => "?").join(",")})`)
-      .bind(from, last, ...metrics).all<Row>(),
-    // Baselines are stored per day they were computed; a day is compared with the newest one
-    // computed on or before it (which by construction excludes that day). Look back far enough
-    // to find one for the first day.
-    db.prepare(`SELECT metric, as_of_date, median, mad, n FROM baselines WHERE window_days = 28 AND as_of_date >= ? AND as_of_date <= ?
-      AND metric IN ('sleep_hours_device', 'sleep_hours_self', 'resting_heart_rate', 'hrv_sdnn') ORDER BY as_of_date`)
-      .bind(addDays(from, -30), last).all<BaseRow>(),
+      .bind(addDays(from, -BASELINE_DAYS), last, ...metrics).all<Row>(),
     db.prepare("SELECT local_date, acute_7, chronic_28 FROM daily_load WHERE local_date >= ? AND local_date <= ?")
       .bind(from, last).all<{ local_date: string; acute_7: number | null; chronic_28: number | null }>(),
   ]);
   const value = new Map((values.results ?? []).map((r) => [`${r.local_date}|${r.metric}`, r.value]));
   const load = new Map((loads.results ?? []).map((r) => [r.local_date, r]));
+  /** Median and MAD of the 28 days before `date` (the day itself excluded); null until 14 days exist. */
   const baseFor = (metric: string, date: string) => {
-    let found: BaseRow | undefined;
-    for (const b of bases.results ?? []) if (b.metric === metric && b.as_of_date <= date) found = b;
-    // Only a formed baseline (14+ days, same rule as the rest of the app) counts.
-    return found && found.n >= 14 && found.median !== null && found.mad !== null ? { median: found.median, mad: found.mad } : null;
+    const window: number[] = [];
+    for (let d = addDays(date, -BASELINE_DAYS); d < date; d = addDays(d, 1)) {
+      const v = value.get(`${d}|${metric}`);
+      if (v !== undefined) window.push(v);
+    }
+    const b = baseline(window);
+    return b.ready && b.median !== null && b.mad !== null ? { median: b.median, mad: b.mad } : null;
   };
 
   const days: RecoveryDay[] = [];
