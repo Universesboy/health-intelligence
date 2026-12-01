@@ -96,6 +96,23 @@ describe("recovery feed", () => {
     expect(result.ok && result.days[0]!.reason).toBe("睡眠明显少于平时");
   });
 
+  it("device sleep wins once its baseline has formed, and when neither baseline has", async () => {
+    const { env, d1, metric, history } = setup();
+    await setSharing(d1, true, NOW);
+    history("sleep_hours_self", "2026-12-01", 8, 20);
+    history("sleep_hours_device", "2026-12-01", 6.5, 20);
+    metric.run("2026-12-01", "sleep_hours_device", 6.4); // in range for the device
+    metric.run("2026-12-01", "sleep_hours_self", 6.3); // would be far below the self baseline
+    metric.run("2026-12-01", "readiness", 4);
+    metric.run("2026-11-01", "sleep_hours_device", 5.5); // no history at all: device value, short-sleep rule
+    metric.run("2026-11-01", "sleep_hours_self", 6.5);
+    metric.run("2026-11-01", "readiness", 4);
+    const today = await readRecoveryFeed(env, { from: "2026-12-01", to: "2026-12-01" }, NOW);
+    expect(today.ok && today.days[0]!.level).toBe("good");
+    const early = await readRecoveryFeed(env, { from: "2026-11-01", to: "2026-11-01" }, NOW);
+    expect(early.ok && early.days[0]!.reason).toBe("睡眠偏短");
+  });
+
   it("ignores a baseline that is still forming", async () => {
     const { env, d1, metric, history } = setup();
     await setSharing(d1, true, NOW);
@@ -154,8 +171,10 @@ describe("/privacy sharing switch", () => {
       method: "POST", body: new URLSearchParams({ on: "1" }), headers: { "content-type": "application/x-www-form-urlencoded", referer },
     }), env, ctx);
     expect((await viaReferer("https://evil.example/privacy")).status).toBe(403);
+    expect(raw.prepare("SELECT revoked_at IS NOT NULL AS off FROM app_grants").get()).toEqual({ off: 1 });
     expect((await viaReferer("http://localhost/privacy")).status).toBe(303);
-    await post(env, "0", "http://localhost");
+    expect(raw.prepare("SELECT revoked_at IS NOT NULL AS off FROM app_grants").get()).toEqual({ off: 0 });
+    expect((await post(env, "0", "http://localhost")).status).toBe(303);
     expect(raw.prepare("SELECT revoked_at IS NOT NULL AS off FROM app_grants").get()).toEqual({ off: 1 });
     expect((await post(env, "yes", "http://localhost")).status).toBe(400);
   });

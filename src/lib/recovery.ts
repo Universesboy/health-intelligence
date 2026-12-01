@@ -113,15 +113,17 @@ export async function recoveryDays(db: D1Database, from: string, to: string, tod
 
   const days: RecoveryDay[] = [];
   for (let date = from; date <= last; date = addDays(date, 1)) {
-    // Device sleep wins over self-reported sleep, but only once its own baseline has formed (or
-    // when there is no self-reported value): a value is always compared with a baseline of the
-    // same kind, never mixed.
+    // Device sleep wins over self-reported sleep, except while the device baseline is still forming
+    // and the self-reported one has formed: a value is always compared with a baseline of the same
+    // kind, never mixed.
     const device = value.get(`${date}|sleep_hours_device`) ?? null;
     const self = value.get(`${date}|sleep_hours_self`) ?? null;
     const deviceBase = device === null ? null : baseFor("sleep_hours_device", date);
-    const useDevice = device !== null && (deviceBase !== null || self === null);
+    const selfBase = self === null ? null : baseFor("sleep_hours_self", date);
+    // Self-reported sleep is used only when it can be compared and the device value cannot.
+    const useDevice = device !== null && (deviceBase !== null || selfBase === null);
     const sleepHours = useDevice ? device : self;
-    const sleepMedian = useDevice ? deviceBase?.median ?? null : self === null ? null : baseFor("sleep_hours_self", date)?.median ?? null;
+    const sleepMedian = useDevice ? deviceBase?.median ?? null : selfBase?.median ?? null;
     const l = load.get(date);
     const { level, reason } = classifyDay({
       sleepHours,
