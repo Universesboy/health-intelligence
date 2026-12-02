@@ -30,3 +30,7 @@ PR 描述用 `.github/pull_request_template.md`，「审查记录」里那一行
 ## 敏感改动
 
 改到 `.github/sensitive-paths.txt` 里的路径（健康数据入口与令牌、跨应用读取、迁移、部署和 CI）时，`Sensitive paths` 检查会加 `needs-colin` 标签并失败，等 Colin 本人加 `colin-ok`。Agent 不给 PR 加 `colin-ok`，不合并、也不开 auto-merge 带 `needs-colin` 的 PR；Colin 说「全部合并」时，也要把这类 PR 单独列出来等他点名确认。审查规则见 `REVIEW.md`。
+
+## 界面设计
+
+改界面或让 AI 生成页面前，先读根目录 `DESIGN.md`（Coachchalk 家族设计系统，三个仓库同一份，以 AI-Coach-OS 的为准）。评审发现的问题先记进它的 Feedback Log，规则先改 DESIGN.md 再改代码；改完运行 `python3 scripts/check_design.py DESIGN.md`，必须 0 error。

@@ -1,0 +1,42 @@
+"""Offline check for DESIGN.md (subset of `npx @google/design.md lint`).
+Usage: python3 scripts/check_design.py DESIGN.md   (needs PyYAML: pip install pyyaml)
+Checks: broken {token} refs, unknown component props, component text/bg contrast < 4.5,
+section order per the Google DESIGN.md spec, primary colour present. Exit 1 on errors."""
+import re, sys, yaml
+
+def lum(h):
+    h = h.lstrip('#'); c = [int(h[i:i+2], 16) / 255 for i in (0, 2, 4)]
+    c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+def ratio(a, b):
+    x, y = sorted([lum(a), lum(b)], reverse=True); return (x + 0.05) / (y + 0.05)
+
+text = open(sys.argv[1] if len(sys.argv) > 1 else 'DESIGN.md', encoding='utf-8').read()
+_, fm, body = text.split('---\n', 2)
+d = yaml.safe_load(fm)
+errors, warnings = [], []
+allowed = {'backgroundColor', 'textColor', 'typography', 'rounded', 'padding', 'size', 'height', 'width'}
+if 'primary' not in d.get('colors', {}): errors.append('colors.primary missing')
+for name, comp in d.get('components', {}).items():
+    for k, v in comp.items():
+        if k not in allowed: warnings.append(f'{name}: unknown property {k}')
+        for ref in re.findall(r'\{([^}]+)\}', str(v)):
+            g, _, key = ref.partition('.')
+            if key not in d.get(g, {}): errors.append(f'{name}: broken ref {{{ref}}}')
+    bg, tx = comp.get('backgroundColor', ''), comp.get('textColor', '')
+    if bg.startswith('{colors.') and tx.startswith('{colors.'):
+        b, t = d['colors'].get(bg[8:-1]), d['colors'].get(tx[8:-1])
+        if b and t and ratio(b, t) < 4.5: warnings.append(f'{name}: contrast {ratio(b, t):.2f} < 4.5')
+for ref in re.findall(r'\{((?:colors|typography|rounded|spacing|motion|components)\.[^}]+)\}', body):
+    g, _, key = ref.partition('.')
+    if key not in d.get(g, {}): errors.append(f'body: broken ref {{{ref}}}')
+order = ['Overview', 'Colors', 'Typography', 'Layout', 'Elevation & Depth', 'Shapes', 'Motion',
+         'Voice & Content Strategy', 'Components', "Do's and Don'ts"]
+heads = re.findall(r'^## (.+)$', body, re.M)
+pos = [heads.index(o) for o in order if o in heads]
+if pos != sorted(pos): warnings.append('section order differs from spec')
+for e in errors: print('ERROR  ', e)
+for w in warnings: print('WARNING', w)
+print(f'{len(errors)} errors, {len(warnings)} warnings, {len(d.get("colors", {}))} colours, {len(d.get("components", {}))} components')
+sys.exit(1 if errors else 0)
