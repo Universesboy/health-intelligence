@@ -10,7 +10,9 @@ import { esc, page } from "./web/html";
 import { icon } from "./web/icons";
 import { registerPages } from "./web/pages";
 import { registerBrandRoutes } from "./web/brand-routes";
+import { registerSharing, sharingCard } from "./web/sharing";
 export { RED_FLAGS } from "./web/pages";
+export { TimePilotRecoveryFeed } from "./feed";
 
 const app = new Hono<AppEnv>();
 
@@ -38,6 +40,7 @@ async function getAll<T>(db: D1Database, sql: string, ...params: unknown[]) {
 }
 
 registerPages(app);
+registerSharing(app);
 app.get("/quality", (c) => c.redirect("/data", 301));
 app.post("/checkin", (c) => c.redirect("/", 303)); // old form; the check-in now lives on /checkin/quick
 
@@ -109,14 +112,17 @@ app.post("/import", async (c) => {
 });
 
 const EXPORT_TABLES = ["sources", "observations", "sleep_sessions", "workouts", "work_daily", "coaching_sessions", "daily_checkins", "meals",
-  "profile", "goal_history", "insight_snapshots", "daily_metrics", "baselines", "daily_load", "ingest_batches"];
+  "profile", "goal_history", "insight_snapshots", "daily_metrics", "baselines", "daily_load", "ingest_batches", "app_grants", "data_access_log"];
+/** Kept on "delete all": the access log is append-only (it records who read what), and grants are settings. */
+const KEEP_ON_DELETE = new Set(["sources", "app_grants", "data_access_log"]);
 
 app.get("/privacy", async (c) => {
   const sources = await getAll<{ id: string; name: string }>(c.env.DB, "SELECT id, name FROM sources ORDER BY created_at");
-  return c.html(page("导出与删除", `<section class="card"><div class="card-head"><div><h2>${icon("shield", 18)} 你的数据</h2><p>只有你能访问（Cloudflare Access 登录）。默认不与 Coachchalk、教练、学生或家长共享。</p></div></div>
+  const sharing = await sharingCard(c.env.DB);
+  return c.html(page("导出与删除", `${sharing}<section class="card"><div class="card-head"><div><h2>${icon("shield", 18)} 你的数据</h2><p>只有你能访问（Cloudflare Access 登录）。默认不与 Coachchalk、Time Pilot、教练、学生或家长共享。</p></div></div>
 <div class="actions"><a class="btn primary" href="/export.json">下载全部数据（JSON）</a><span class="hint">令牌哈希不会被导出。原始数据包以 AES-256-GCM 加密保存在 R2。</span></div></section>
 <form class="card" method="post" action="/delete" style="border-color:var(--color-danger-border)"><div class="card-head"><div><h2>删除数据</h2><p>永久删除，无法恢复</p></div></div>
-<div class="form-grid"><label class="field">范围<select name="scope"><option value="">请选择</option><option value="all">全部数据（包括签到、饮食、档案和原始数据包）</option>
+<div class="form-grid"><label class="field">范围<select name="scope"><option value="">请选择</option><option value="all">全部数据（包括签到、饮食、档案和原始数据包；共享设置和读取记录保留）</option>
 ${sources.map((s) => `<option value="source:${esc(s.id)}">只删除来自「${esc(s.name)}」的数据</option>`).join("")}</select></label>
 <label class="field">输入 DELETE 确认<input name="confirm" autocomplete="off"></label></div>
 <div class="actions" style="margin-top:12px"><button class="btn danger">永久删除</button></div></form>`, { path: "/privacy", subtitle: "设置" }));
@@ -148,7 +154,7 @@ app.post("/delete", async (c) => {
   const scope = typeof form.scope === "string" ? form.scope : "";
   const db = c.env.DB;
   if (scope === "all") {
-    await db.batch(EXPORT_TABLES.filter((t) => t !== "sources").concat("job_runs").map((t) => db.prepare(`DELETE FROM ${t}`)));
+    await db.batch(EXPORT_TABLES.filter((t) => !KEEP_ON_DELETE.has(t)).concat("job_runs").map((t) => db.prepare(`DELETE FROM ${t}`)));
     await deleteR2Prefix(c.env.RAW, "raw/");
   } else if (scope.startsWith("source:")) {
     const id = scope.slice(7);
