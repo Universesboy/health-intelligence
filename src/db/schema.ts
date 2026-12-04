@@ -244,3 +244,25 @@ export const insightSnapshots = sqliteTable("insight_snapshots", {
   engineVersion: integer("engine_version").notNull(),
   createdAt: text("created_at").notNull(),
 });
+
+/**
+ * Another coach app the user allowed to read a summary (Time Pilot). Off until the user turns it
+ * on in /privacy; turning it off sets revoked_at. One row per app.
+ */
+export const appGrants = sqliteTable("app_grants", {
+  app: text("app").primaryKey(), // time-pilot
+  grantedAt: text("granted_at").notNull(),
+  revokedAt: text("revoked_at"),
+});
+
+/** Every read by another app, allowed or refused. Append-only (triggers in migration 0003). */
+export const dataAccessLog = sqliteTable("data_access_log", {
+  id: text("id").primaryKey(),
+  app: text("app").notNull(),
+  at: text("at").notNull(),
+  purpose: text("purpose"),
+  rangeFrom: text("range_from"),
+  rangeTo: text("range_to"),
+  result: text("result").notNull(), // ok | not_granted | invalid_request | error
+  days: integer("days").notNull().default(0),
+}, (t) => [index("idx_access_at").on(t.at)]);

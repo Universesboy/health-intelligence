@@ -1,0 +1,22 @@
+# 敏感路径：PR 改到这些路径时，sensitive-paths 检查会加 needs-colin 标签并失败，等 Colin 加 colin-ok。
+# 写法：以 / 结尾 = 整个目录；其余按 fnmatch（* 可跨目录）。从基准分支读取，改本文件本身也算敏感改动。
+
+# 登录与权限：这里存的是健康数据
+src/lib/auth.ts                # 浏览器 Access 校验 + 数据上传的 Bearer 令牌
+src/lib/access-jwt.ts          # Cloudflare Access JWT 校验
+src/lib/crypto.ts              # 令牌哈希
+src/ingest/                    # 外部数据入口（Health Auto Export）
+src/jobs/coachchalk.ts         # 读取 Coachchalk 工时（跨应用 Feed，EXP-0004）
+src/feed.ts                    # 给 Time Pilot 的恢复摘要 RPC 入口（跨应用 Feed）
+src/lib/recovery.ts            # 恢复摘要的授权检查、返回内容和读取日志
+src/web/sharing.ts             # 打开/关闭共享的开关（同源检查）
+
+# 数据库：迁移上线后难以撤回（EXP-0008）
+migrations/                    # D1 迁移 SQL
+src/db/schema.ts               # 表结构定义
+
+# 部署与 CI
+wrangler.jsonc                 # 绑定、队列、定时任务、跨服务绑定
+src/env.ts                     # 环境变量与密钥绑定
+.github/workflows/             # CI
+.github/sensitive-paths.txt    # 本清单

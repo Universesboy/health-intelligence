@@ -27,3 +27,14 @@
 ## 为什么不合并成一个代码库 / 不建组件包
 
 Coachchalk 是 React（vinext），Coach Health 是 Hono 服务器端 HTML，组件无法直接复用。共享的是 **Token 层**，不是组件。当两边真的需要同一个组件时，再抽出一个只含 CSS 变量的 `@coachchalk/tokens` 包（单个 `tokens.css`），两个仓库各自引入。在那之前，改 Token 时两边同步修改，PR 里互相引用。
+
+## Logo and home-screen icon
+
+"羽球之心": a shuttlecock whose cork is a heart, Chalk lime on Board green. The SVG source lives in
+`src/web/brand.ts` and is used for the app header, `/icon.svg`, `/favicon.ico`, `/apple-touch-icon.png`
+(180px, full-bleed, iOS rounds it) and the manifest icons (192, 512, maskable 512). After changing the
+SVG run `node scripts/build-icons.mjs` to regenerate `src/web/brand-assets.ts`.
+
+The icons and `/manifest.webmanifest` are served before the Access check. Cloudflare Access still sits in
+front of the Worker, so the manifest link uses `crossorigin="use-credentials"` to send the Access cookie.
+On the home screen the app is called 健康助手 (`short_name`), opens standalone, and keeps its own login.
