@@ -111,7 +111,7 @@ export function loadChart(rows: { date: string; coachingLoad: number | null; tra
     bars += `<rect class="day-hit" x="${(x(r.date) - slot / 2).toFixed(1)}" y="${PAD.t}" width="${slot.toFixed(1)}" height="${(height - PAD.t - PAD.b).toFixed(1)}" fill="transparent"${hit(x(r.date), r.date, said)}/>`;
     if (c) bars += `<rect x="${(x(r.date) - bw / 2).toFixed(1)}" y="${y(c).toFixed(1)}" width="${bw.toFixed(1)}" height="${(y(0) - y(c)).toFixed(1)}" fill="var(--series-load)"><title>${r.date} 教学负荷 ${fmt(c, 0)}</title></rect>`;
     if (t) bars += `<rect x="${(x(r.date) - bw / 2).toFixed(1)}" y="${y(c + t).toFixed(1)}" width="${bw.toFixed(1)}" height="${(y(c) - y(c + t)).toFixed(1)}" fill="var(--series-recovery)"><title>${r.date} 训练负荷 ${fmt(t, 0)}</title></rect>`;
-    if (r.coachingLoad === null || r.trainingLoad === null) bars += `<circle cx="${x(r.date).toFixed(1)}" cy="${(y(0) - 3).toFixed(1)}" r="3" fill="var(--color-text-muted)"><title>${r.date} 缺少强度</title></circle>`;
+    if (r.coachingLoad === null || r.trainingLoad === null) bars += `<circle cx="${x(r.date).toFixed(1)}" cy="${(y(0) - 3).toFixed(1)}" r="3" fill="var(--color-text-muted)"><title>${r.date} ${said}</title></circle>`;
     if (r.acute7 != null) { path += `${prev ? "L" : "M"}${x(r.date).toFixed(1)},${y(r.acute7).toFixed(1)}`; prev = true; } else prev = false;
   }
   const line = path ? `<path d="${path}" fill="none" stroke="var(--color-brand)" stroke-width="2" stroke-linejoin="round"/>` : "";

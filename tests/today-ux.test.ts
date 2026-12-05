@@ -96,7 +96,10 @@ describe("stylesheet and script are cached files", () => {
   it("a page from the previous deploy still gets styles, briefly cached", async () => {
     const res = await app.fetch(new Request("http://localhost/assets/app-00000000.css"), env, ctx);
     expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const js = await app.fetch(new Request("http://localhost/assets/app-00000000.js"), env, ctx);
+    expect(js.headers.get("content-type")).toContain("text/javascript");
+    expect(await js.text()).toBe(ASSETS.js.body);
     expect((await app.fetch(new Request("http://localhost/assets/evil.html"), env, ctx)).status).toBe(404);
   });
   it("the shell script carries the chart readout, and every load day (rest days too) can be read", () => {
