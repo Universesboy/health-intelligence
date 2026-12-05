@@ -53,7 +53,7 @@ function numIn(value: unknown, min: number, max: number): number | null {
   return Number.isFinite(n) && n >= min && n <= max ? n : null;
 }
 function clock(value: unknown): string | null {
-  return typeof value === "string" && /^\d{2}:\d{2}$/.test(value) ? value : null;
+  return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : null;
 }
 const list = (v: unknown) => (Array.isArray(v) ? v : v === undefined ? [] : [v]).filter((x): x is string => typeof x === "string");
 
@@ -62,7 +62,12 @@ export function parseSnapshot(payload: string): { focus: Finding[]; changes: Fin
   try {
     const p = JSON.parse(payload) as { focus?: unknown; changes?: unknown };
     if (!Array.isArray(p.focus) || !Array.isArray(p.changes)) return null;
-    const ok = (f: unknown): f is Finding => typeof f === "object" && f !== null && typeof (f as Finding).title === "string";
+    const ok = (f: unknown): f is Finding => {
+      if (typeof f !== "object" || f === null) return false;
+      const x = f as Finding;
+      return typeof x.title === "string" && typeof x.detail === "string" && Object.hasOwn(AREA, x.area)
+        && Object.hasOwn(CONFIDENCE_LABEL, x.confidence) && ["good", "watch", "neutral", "alert"].includes(x.tone);
+    };
     return { focus: p.focus.filter(ok), changes: p.changes.filter(ok) };
   } catch { return null; }
 }

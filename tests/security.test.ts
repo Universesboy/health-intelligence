@@ -63,7 +63,9 @@ describe("derived layer", () => {
     expect(parseSnapshot("{not json")).toBeNull();
     expect(parseSnapshot('{"focus":1}')).toBeNull();
     expect(parseSnapshot('{"focus":[],"changes":[]}')).toEqual({ focus: [], changes: [] });
-    expect(parseSnapshot('{"focus":[null,{"title":"ok"}],"changes":[3]}')).toEqual({ focus: [{ title: "ok" }], changes: [] });
+    const good = { key: "k", tone: "good", title: "ok", detail: "d", confidence: "high", area: "sleep" };
+    const odd = { ...good, area: "constructor" };
+    expect(parseSnapshot(JSON.stringify({ focus: [null, good, odd, { title: "no detail" }], changes: [3] }))).toEqual({ focus: [good], changes: [] });
   });
   it("/data still opens after a failed hourly run (detail is an error name, not JSON)", async () => {
     expect(coachchalkStatus("TypeError")).toBeUndefined();
@@ -71,9 +73,15 @@ describe("derived layer", () => {
     raw.prepare("INSERT OR REPLACE INTO job_runs (job, run_key, status, detail, ran_at) VALUES ('hourly', '2999-01-01T00', 'failed', 'TypeError', '2999-01-01T00:00:00Z')").run();
     expect((await app.fetch(new Request("http://localhost/data"), env, ctx)).status).toBe(200);
   });
+  it("a stated duration still counts when clock fields are empty strings", async () => {
+    const d = localDate(new Date(Date.now() - 9 * 86_400_000), tz);
+    raw.prepare("INSERT OR REPLACE INTO daily_checkins (local_date, bedtime_local, waketime_local, sleep_hours_self, entry_method, updated_at) VALUES (?, '', '', 7.5, 'quick', 'x')").run(d);
+    await recomputeAll(d1, today, new Date().toISOString(), 10);
+    expect(raw.prepare("SELECT value FROM daily_metrics WHERE metric = 'sleep_hours_self' AND local_date = ?").get(d)).toEqual({ value: 7.5 });
+  });
   it("self-reported sleep from clock times matches hoursBetweenClock, across midnight", async () => {
     const day = (n: number) => localDate(new Date(Date.now() - n * 86_400_000), tz);
-    const cases: [string, string][] = [["23:30", "07:00"], ["00:45", "06:15"], ["22:10", "05:55"], ["07:00", "07:00"]];
+    const cases: [string, string][] = [["23:30", "07:00"], ["00:45", "06:15"], ["22:10", "05:55"], ["07:00", "07:00"], ["24:00", "07:00"], ["0:30", "7:00"], ["23:61", "07:00"]];
     cases.forEach(([bed, wake], i) => raw.prepare("INSERT OR REPLACE INTO daily_checkins (local_date, bedtime_local, waketime_local, entry_method, updated_at) VALUES (?, ?, ?, 'quick', 'x')").run(day(i + 1), bed, wake));
     await recomputeAll(d1, today, new Date().toISOString(), 10);
     cases.forEach(([bed, wake], i) => {
@@ -86,5 +94,12 @@ describe("derived layer", () => {
       VALUES ('u1', 'walking_speed', 4.8, 'km/h', '2000-01-01T00:00:00Z', ?, 'quick', 'manual_measured', 'unit-test-1', 'x'),
              ('u2', 'walking_speed', 1.3, 'm/s', '2000-01-01T01:00:00Z', ?, 'quick', 'manual_measured', 'unit-test-2', 'x')`).run(today, today);
     await expect(recomputeAll(d1, today, new Date().toISOString(), 10)).resolves.toBeUndefined();
+    // Only the unit with the most samples that day is used; values are never mixed across units.
+    raw.prepare(`INSERT INTO observations (id, metric, value, unit, start_utc, local_date, source_id, provenance, dedup_key, updated_at)
+      VALUES ('u3', 'walking_speed', 5.2, 'km/h', '2000-01-01T02:00:00Z', ?, 'quick', 'manual_measured', 'unit-test-3', 'x')`).run(today);
+    await recomputeAll(d1, today, new Date().toISOString(), 10);
+    const row = raw.prepare("SELECT value, unit FROM daily_metrics WHERE metric = 'walking_speed' AND local_date = ?").get(today) as { value: number; unit: string };
+    expect(row.unit).toBe("km/h");
+    expect(row.value).toBeCloseTo(5.0, 5);
   });
 });

@@ -19,6 +19,13 @@ export const BASELINE_METRICS = [
   "readiness", "water",
 ];
 
+/** Minutes after midnight of an "H:MM" / "HH:MM" column, NULL when it is not a valid clock time. */
+function clockMinutesSql(column: string) {
+  return `(CASE WHEN ${column} GLOB '[0-9]:[0-5][0-9]' THEN CAST(substr(${column}, 1, 1) AS INTEGER) * 60 + CAST(substr(${column}, 3, 2) AS INTEGER)
+    WHEN ${column} GLOB '[01][0-9]:[0-5][0-9]' OR ${column} GLOB '2[0-3]:[0-5][0-9]'
+    THEN CAST(substr(${column}, 1, 2) AS INTEGER) * 60 + CAST(substr(${column}, 4, 2) AS INTEGER) END)`;
+}
+
 const RECOMPUTE_DAYS = 10; // covers the 7-day window Health Auto Export re-sends
 
 export async function recomputeDailyMetrics(db: D1Database, today: string, now: string, days = RECOMPUTE_DAYS) {
@@ -33,19 +40,28 @@ export async function recomputeDailyMetrics(db: D1Database, today: string, now: 
     db.prepare("DELETE FROM daily_metrics WHERE local_date >= ?").bind(from),
     // Cumulative: sum per device label, then take the largest device total for the day.
     // Conservative on purpose: if iPhone and Watch both report steps separately we never add them together.
+    // Units are normalised on ingest; should one metric still arrive in two units on a day, only the
+    // unit with the most samples is used (never averaged or labelled across units).
     db.prepare(
       `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
-       SELECT local_date, metric, MAX(total), MIN(unit), SUM(n), ? FROM (
-         SELECT local_date, metric, unit, COALESCE(source_label, '') AS src, SUM(value) AS total, COUNT(*) AS n
-         FROM observations WHERE local_date >= ? AND metric IN (${marks})
-         GROUP BY local_date, metric, unit, src
-       ) GROUP BY local_date, metric`,
+       SELECT local_date, metric, total, unit, n, ? FROM (
+         SELECT local_date, metric, unit, MAX(total) AS total, SUM(n) AS n,
+           ROW_NUMBER() OVER (PARTITION BY local_date, metric ORDER BY SUM(n) DESC, unit) AS pick
+         FROM (
+           SELECT local_date, metric, unit, COALESCE(source_label, '') AS src, SUM(value) AS total, COUNT(*) AS n
+           FROM observations WHERE local_date >= ? AND metric IN (${marks})
+           GROUP BY local_date, metric, unit, src
+         ) GROUP BY local_date, metric, unit
+       ) WHERE pick = 1`,
     ).bind(now, from, ...cumulative),
     db.prepare(
       `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
-       SELECT local_date, metric, AVG(value), MIN(unit), COUNT(*), ? FROM observations
-       WHERE local_date >= ? AND metric NOT IN (${marks})
-       GROUP BY local_date, metric`,
+       SELECT local_date, metric, v, unit, n, ? FROM (
+         SELECT local_date, metric, unit, AVG(value) AS v, COUNT(*) AS n,
+           ROW_NUMBER() OVER (PARTITION BY local_date, metric ORDER BY COUNT(*) DESC, unit) AS pick
+         FROM observations WHERE local_date >= ? AND metric NOT IN (${marks})
+         GROUP BY local_date, metric, unit
+       ) WHERE pick = 1`,
     ).bind(now, from, ...cumulative),
     // Device sleep and self-reported sleep are kept as two separate metrics and never mixed.
     db.prepare(
@@ -67,14 +83,13 @@ export async function recomputeDailyMetrics(db: D1Database, today: string, now: 
        SELECT local_date, 'work_total_minutes', total_min, 'min', 1, ? FROM work_daily
        WHERE local_date >= ? AND total_min > 0`,
     ).bind(now, from),
-    // Self-reported sleep: clock times win over a stated duration (same rule as hoursBetweenClock).
-    // Kept apart from device sleep, never mixed.
+    // Self-reported sleep: clock times win over a stated duration. Same rule as hoursBetweenClock:
+    // "H:MM" or "HH:MM" with hour < 24 and minute < 60; an invalid or equal pair gives no value.
     db.prepare(
       `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
        SELECT local_date, 'sleep_hours_self', h, 'h', 1, ? FROM (
-         SELECT local_date, CASE WHEN bedtime_local IS NOT NULL AND waketime_local IS NOT NULL
-           THEN round(((CAST(substr(waketime_local, 1, 2) AS INTEGER) * 60 + CAST(substr(waketime_local, 4, 2) AS INTEGER))
-                     - (CAST(substr(bedtime_local, 1, 2) AS INTEGER) * 60 + CAST(substr(bedtime_local, 4, 2) AS INTEGER)) + 1440) % 1440 / 60.0, 2)
+         SELECT local_date, CASE WHEN COALESCE(bedtime_local, '') <> '' AND COALESCE(waketime_local, '') <> ''
+           THEN round((${clockMinutesSql("waketime_local")} - ${clockMinutesSql("bedtime_local")} + 1440) % 1440 / 60.0, 2)
            ELSE sleep_hours_self END AS h
          FROM daily_checkins WHERE local_date >= ?
        ) WHERE h > 0 AND h <= 16`,
