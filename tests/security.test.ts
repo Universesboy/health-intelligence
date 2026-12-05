@@ -105,3 +105,47 @@ describe("derived layer", () => {
     expect(row.value).toBeCloseTo(5.0, 5);
   });
 });
+
+describe("Access token parsing never crashes", () => {
+  const b64 = (v: unknown) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
+  it("malformed tokens are 'not signed in', not a 500", async () => {
+    const { verifyAccessJwt } = await import("../src/lib/access-jwt");
+    for (const t of ["a.b.c", `${b64("null")}.e30.x`, `${b64("not json")}.e30.x`, "%%%.%%%.%%%"]) {
+      expect(await verifyAccessJwt(t, "team.example", "aud")).toBeNull();
+    }
+  });
+  it("a bad signature or a payload that is not an object returns null", async () => {
+    const { verifyAccessJwt } = await import("../src/lib/access-jwt");
+    const pair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+    const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid: "k1" };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ keys: [jwk] }))) as typeof fetch;
+    try {
+      const head = b64({ alg: "RS256", kid: "k1" });
+      expect(await verifyAccessJwt(`${head}.${b64({})}.%%%`, "team2.example", "aud")).toBeNull();
+      const body = b64("null");
+      const sig = Buffer.from(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(`${head}.${body}`))).toString("base64url");
+      expect(await verifyAccessJwt(`${head}.${body}.${sig}`, "team2.example", "aud")).toBeNull();
+    } finally { globalThis.fetch = realFetch; }
+  });
+});
+
+describe("history import size", () => {
+  const upload = (bytes: number, headers: Record<string, string> = {}) => {
+    const form = new FormData(); form.set("file", new File([new Uint8Array(bytes)], "export.json", { type: "application/json" }));
+    return app.fetch(new Request("http://localhost/import", { method: "POST", body: form, headers: { origin: "http://localhost", ...headers } }), env, ctx);
+  };
+  it("refuses a file over 10 MB with a message that says how to split it", async () => {
+    const res = await upload(10 * 1024 * 1024 + 1);
+    expect(res.status).toBe(413);
+    expect(await res.text()).toContain("10 MB");
+  });
+  it("refuses from the declared length before reading the body", async () => {
+    const res = await app.fetch(new Request("http://localhost/import", { method: "POST", body: "x",
+      headers: { origin: "http://localhost", "content-length": String(60 * 1024 * 1024), "content-type": "multipart/form-data; boundary=x" } }), env, ctx);
+    expect(res.status).toBe(413);
+  });
+  it("the import page states the limit", async () => {
+    expect(await (await app.fetch(new Request("http://localhost/import"), env, ctx)).text()).toContain("最多 10 MB");
+  });
+});

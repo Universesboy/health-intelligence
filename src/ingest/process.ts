@@ -7,7 +7,13 @@ import { daysBack, recomputeAll } from "../jobs/derived";
 import { parseHaePayload } from "./hae";
 import { storeParsed } from "./store";
 
-export const MAX_PAYLOAD_BYTES = 50 * 1024 * 1024;
+/**
+ * Largest upload. A Worker isolate has 128 MB; parsing holds the encrypted copy, the decrypted copy,
+ * the decoded text and the parsed records at once. Measured on a synthetic hourly HAE export
+ * (2026-12-05): 10 MB peaks near 70 MB, 20 MB near 130 MB (over the limit), 50 MB near 350 MB.
+ */
+export const MAX_PAYLOAD_MB = 10;
+export const MAX_PAYLOAD_BYTES = MAX_PAYLOAD_MB * 1024 * 1024;
 
 export async function acceptPayload(env: Env, sourceId: string, body: Uint8Array) {
   const now = new Date();

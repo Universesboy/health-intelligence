@@ -28,25 +28,31 @@ export async function verifyAccessJwt(token: string, teamDomain: string, audienc
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [encodedHeader = "", encodedPayload = "", encodedSignature = ""] = parts;
-  const header = base64UrlJson<{ alg?: string; kid?: string }>(encodedHeader);
-  if (header.alg !== "RS256" || !header.kid) return null;
+  // A malformed token (bad base64 or JSON) is "not signed in", not a server error.
+  let header: { alg?: string; kid?: string };
+  try { header = base64UrlJson(encodedHeader); } catch { return null; }
+  if (!header || typeof header !== "object" || header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) return null;
   let key = (await accessKeys(teamDomain)).find((candidate) => candidate.kid === header.kid);
   if (!key) key = (await accessKeys(teamDomain, true)).find((candidate) => candidate.kid === header.kid);
   if (!key) return null;
   const cryptoKey = await crypto.subtle.importKey("jwk", key, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+  let signature: Uint8Array;
+  try { signature = base64UrlBytes(encodedSignature); } catch { return null; }
   const valid = await crypto.subtle.verify(
     "RSASSA-PKCS1-v1_5",
     cryptoKey,
-    base64UrlBytes(encodedSignature),
+    signature,
     new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`),
   );
   if (!valid) return null;
-  const claims = base64UrlJson<{ aud?: string | string[]; exp?: number; nbf?: number; iss?: string; sub?: string; email?: string }>(encodedPayload);
+  let claims: { aud?: string | string[]; exp?: number; nbf?: number; iss?: string; sub?: string; email?: string };
+  try { claims = base64UrlJson(encodedPayload); } catch { return null; }
+  if (!claims || typeof claims !== "object") return null;
   const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
   if (!audiences.includes(audience)) return null;
   if (claims.iss !== `https://${teamDomain}`) return null;
   const seconds = Math.floor(now / 1000);
   if (!claims.exp || claims.exp < seconds || (claims.nbf && claims.nbf > seconds + 60)) return null;
-  if (!claims.sub || !claims.email) return null;
+  if (typeof claims.sub !== "string" || !claims.sub || typeof claims.email !== "string" || !claims.email) return null;
   return { userId: claims.sub, email: claims.email.toLowerCase() };
 }

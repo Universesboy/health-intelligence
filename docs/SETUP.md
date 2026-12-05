@@ -81,7 +81,7 @@ Zero Trust → Access → Applications：
 
 ## 7. 导入历史（文件方式）
 
-也可以在 Health Auto Export → Manual Export 导出 JSON（Summarize 打开、Hours 汇总），然后在网页 **导入历史** 页上传。
+也可以在 Health Auto Export → Manual Export 导出 JSON（Summarize 打开、Hours 汇总），然后在网页 **导入历史** 页上传。每个文件最多 10 MB；超过就把时间范围缩短到 3 个月一段，分几次导出上传。自动化每次只发最近 7 天，远小于这个上限。
 
 ## 8. 验收
 

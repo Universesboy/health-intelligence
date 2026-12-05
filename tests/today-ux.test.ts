@@ -60,6 +60,13 @@ describe("times are local, never UTC", () => {
     expect(localStamp("2025-12-05T18:00:00.000Z", tz, new Date("2026-12-05T18:00:00Z"))).toBe("2025-12-05 10:00");
     expect(localStamp(null, tz)).toBe("—");
   });
+  it("/privacy shows the sharing grant and reads in local time", async () => {
+    raw.prepare("INSERT OR REPLACE INTO app_grants (app, granted_at, revoked_at) VALUES ('time-pilot', '2026-07-01T03:30:00.000Z', NULL)").run();
+    raw.prepare("INSERT INTO data_access_log (id, app, at, purpose, range_from, range_to, result, days) VALUES ('r1', 'time-pilot', '2026-07-01T03:30:00.000Z', 'plan', NULL, NULL, 'ok', 1)").run();
+    const html = await get("/privacy");
+    expect(html).not.toMatch(/UTC/);
+    expect(html).toContain("06-30 20:30");
+  });
   for (const path of ["/", "/data", "/sources", "/import"]) {
     it(`${path} shows no UTC`, async () => { expect(await get(path)).not.toMatch(/UTC/); });
   }
