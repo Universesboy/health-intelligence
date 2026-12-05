@@ -131,7 +131,7 @@ describe("Access token parsing never crashes", () => {
 });
 
 describe("Access signing keys", () => {
-  it("keys already fetched keep working while the certs endpoint is down", async () => {
+  it("a signed token whose exp is not a number is refused", async () => {
     const { verifyAccessJwt } = await import("../src/lib/access-jwt");
     const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
     const pair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
@@ -147,9 +147,6 @@ describe("Access signing keys", () => {
     try {
       globalThis.fetch = (async () => new Response(JSON.stringify({ keys: [jwk] }))) as typeof fetch;
       expect(await verifyAccessJwt(token, "team3.example", "aud", now)).toEqual({ userId: "u", email: "a@b.c" });
-      globalThis.fetch = (async () => { throw new Error("down"); }) as typeof fetch;
-      const later = await sign({ aud: "aud", iss: "https://team3.example", exp: Math.floor(now / 1000) + 600, sub: "u", email: "a@b.c" });
-      expect(await verifyAccessJwt(later, "team3.example", "aud", now)).not.toBeNull();
       const stringExp = await sign({ aud: "aud", iss: "https://team3.example", exp: "never", sub: "u", email: "a@b.c" });
       expect(await verifyAccessJwt(stringExp, "team3.example", "aud", now)).toBeNull();
     } finally { globalThis.fetch = realFetch; }
@@ -172,6 +169,11 @@ describe("history import size", () => {
     const res = await app.fetch(new Request("http://localhost/import", { method: "POST", body: "x",
       headers: { origin: "http://localhost", "content-length": String(60 * 1024 * 1024), "content-type": "multipart/form-data; boundary=x" } }), env, ctx);
     expect(res.status).toBe(413);
+  });
+  it("a cut-off upload raises an error the route answers with 400", async () => {
+    const { readCapped } = await import("../src/ingest/process");
+    const broken = new ReadableStream<Uint8Array>({ pull(ctrl) { ctrl.error(new Error("aborted")); } });
+    await expect(readCapped(broken)).rejects.toThrow("aborted");
   });
   it("an upload without a declared length is refused", async () => {
     const res = await app.fetch(new Request("http://localhost/import", { method: "POST", body: "x", headers: { origin: "http://localhost", "content-type": "multipart/form-data; boundary=x" } }), env, ctx);

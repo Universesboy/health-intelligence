@@ -211,9 +211,9 @@ async function hourly(env: Env, now: Date) {
 export default {
   fetch: app.fetch,
   async queue(batch: MessageBatch<IngestMessage>, env: Env) {
+    // One failing message is retried alone; the others in the batch still go through.
     for (const message of batch.messages) {
-      await processBatch(env, message.body.batchId);
-      message.ack();
+      try { await processBatch(env, message.body.batchId); message.ack(); } catch { message.retry(); }
     }
   },
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
