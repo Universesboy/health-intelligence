@@ -105,3 +105,96 @@ describe("derived layer", () => {
     expect(row.value).toBeCloseTo(5.0, 5);
   });
 });
+
+describe("Access token parsing never crashes", () => {
+  const b64 = (v: unknown) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
+  it("malformed tokens are 'not signed in', not a 500", async () => {
+    const { verifyAccessJwt } = await import("../src/lib/access-jwt");
+    for (const t of ["a.b.c", `${b64("null")}.e30.x`, `${b64("not json")}.e30.x`, "%%%.%%%.%%%"]) {
+      expect(await verifyAccessJwt(t, "team.example", "aud")).toBeNull();
+    }
+  });
+  it("a bad signature or a payload that is not an object returns null", async () => {
+    const { verifyAccessJwt } = await import("../src/lib/access-jwt");
+    const pair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
+    const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid: "k1" };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ keys: [jwk] }))) as typeof fetch;
+    try {
+      const head = b64({ alg: "RS256", kid: "k1" });
+      expect(await verifyAccessJwt(`${head}.${b64({})}.%%%`, "team2.example", "aud")).toBeNull();
+      const body = b64("null");
+      const sig = Buffer.from(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(`${head}.${body}`))).toString("base64url");
+      expect(await verifyAccessJwt(`${head}.${body}.${sig}`, "team2.example", "aud")).toBeNull();
+    } finally { globalThis.fetch = realFetch; }
+  });
+});
+
+describe("Access signing keys", () => {
+  it("a signed token whose exp is not a number is refused", async () => {
+    const { verifyAccessJwt } = await import("../src/lib/access-jwt");
+    const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    const pair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
+    const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid: "k3" };
+    const sign = async (claims: object) => {
+      const head = b64({ alg: "RS256", kid: "k3" }); const body = b64(claims);
+      const sig = Buffer.from(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(`${head}.${body}`))).toString("base64url");
+      return `${head}.${body}.${sig}`;
+    };
+    const now = Date.now();
+    const token = await sign({ aud: "aud", iss: "https://team3.example", exp: Math.floor(now / 1000) + 600, sub: "u", email: "A@B.C" });
+    const realFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => new Response(JSON.stringify({ keys: [jwk] }))) as typeof fetch;
+      expect(await verifyAccessJwt(token, "team3.example", "aud", now)).toEqual({ userId: "u", email: "a@b.c" });
+      const stringExp = await sign({ aud: "aud", iss: "https://team3.example", exp: "never", sub: "u", email: "a@b.c" });
+      expect(await verifyAccessJwt(stringExp, "team3.example", "aud", now)).toBeNull();
+    } finally { globalThis.fetch = realFetch; }
+  });
+});
+
+describe("history import size", () => {
+  const upload = (bytes: number, headers: Record<string, string> = {}) => {
+    const form = new FormData(); form.set("file", new File([new Uint8Array(bytes)], "export.json", { type: "application/json" }));
+    const encoded = new Response(form); // what a browser sends: a multipart body with its declared length
+    return encoded.arrayBuffer().then((body) => app.fetch(new Request("http://localhost/import", { method: "POST", body,
+      headers: { origin: "http://localhost", "content-type": encoded.headers.get("content-type")!, "content-length": String(body.byteLength), ...headers } }), env, ctx));
+  };
+  it("refuses a file over 10 MB with a message that says how to split it", async () => {
+    const res = await upload(10 * 1024 * 1024 + 1);
+    expect(res.status).toBe(413);
+    expect(await res.text()).toContain("10 MB");
+  });
+  it("refuses from the declared length before reading the body", async () => {
+    const res = await app.fetch(new Request("http://localhost/import", { method: "POST", body: "x",
+      headers: { origin: "http://localhost", "content-length": String(60 * 1024 * 1024), "content-type": "multipart/form-data; boundary=x" } }), env, ctx);
+    expect(res.status).toBe(413);
+  });
+  it("a cut-off upload raises an error the route answers with 400", async () => {
+    const { readCapped } = await import("../src/ingest/process");
+    const broken = new ReadableStream<Uint8Array>({ pull(ctrl) { ctrl.error(new Error("aborted")); } });
+    await expect(readCapped(broken)).rejects.toThrow("aborted");
+  });
+  it("an upload without a declared length is refused", async () => {
+    const res = await app.fetch(new Request("http://localhost/import", { method: "POST", body: "x", headers: { origin: "http://localhost", "content-type": "multipart/form-data; boundary=x" } }), env, ctx);
+    expect(res.status).toBe(411);
+  });
+  it("a chunked body is cut off as soon as it passes the limit", async () => {
+    const { readCapped } = await import("../src/ingest/process");
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({ pull(ctrl) { sent += 1024 * 1024; ctrl.enqueue(new Uint8Array(1024 * 1024)); } });
+    expect(await readCapped(stream, 3 * 1024 * 1024)).toBeNull();
+    expect(sent).toBeLessThan(6 * 1024 * 1024);
+    expect((await readCapped(new Response("abc").body))?.byteLength).toBe(3);
+  });
+  it("a queued batch accepted under the old 50 MB limit fails cleanly instead of crashing the consumer", async () => {
+    const { processBatch } = await import("../src/ingest/process");
+    raw.prepare("INSERT INTO ingest_batches (id, source_id, received_at, payload_sha256, bytes, r2_key, status) VALUES ('big1', 'quick', '2026-12-01T00:00:00Z', 'h', 31457280, 'k/big1', 'queued')").run();
+    const fake = { ...env, RAW: { head: async () => ({ size: 30 * 1024 * 1024 }), get: async () => { throw new Error("should not read"); } } } as unknown as Env;
+    await processBatch(fake, "big1");
+    expect(raw.prepare("SELECT status, error FROM ingest_batches WHERE id = 'big1'").get()).toEqual({ status: "failed", error: "too_large" });
+  });
+  it("the import page states the limit", async () => {
+    expect(await (await app.fetch(new Request("http://localhost/import"), env, ctx)).text()).toContain("最多 10 MB");
+  });
+});

@@ -5,7 +5,7 @@ import { requireAccess, requireSourceToken, type AppEnv } from "./lib/auth";
 import { sameOriginWrites } from "./lib/csrf";
 import { newToken, sha256Hex } from "./lib/crypto";
 import { localDate, localStamp } from "./lib/time";
-import { acceptPayload, MAX_PAYLOAD_BYTES, processBatch } from "./ingest/process";
+import { acceptPayload, MAX_PAYLOAD_BYTES, MAX_PAYLOAD_MB, processBatch, readCapped } from "./ingest/process";
 import { importCoachchalk } from "./jobs/coachchalk";
 import { recomputeAll } from "./jobs/derived";
 import { esc, page } from "./web/html";
@@ -32,9 +32,10 @@ registerBrandRoutes(app);
 app.post("/ingest/hae", requireSourceToken, async (c) => {
   const declared = Number(c.req.header("content-length") ?? 0);
   if (declared > MAX_PAYLOAD_BYTES) return c.json({ error: "payload_too_large" }, 413);
-  const body = new Uint8Array(await c.req.arrayBuffer());
+  let body: Uint8Array | null;
+  try { body = await readCapped(c.req.raw.body); } catch { return c.json({ error: "body_read_failed" }, 400); } // upload cut off
+  if (!body) return c.json({ error: "payload_too_large" }, 413);
   if (!body.byteLength) return c.json({ error: "empty_body" }, 400);
-  if (body.byteLength > MAX_PAYLOAD_BYTES) return c.json({ error: "payload_too_large" }, 413);
   const result = await acceptPayload(c.env, c.get("sourceId"), body);
   return c.json({ ok: true, batch: result.batchId, duplicate: result.duplicate }, 202);
 });
@@ -98,25 +99,31 @@ async function manualSourceId(db: D1Database) {
 }
 
 app.get("/import", async (c) => {
-  const imports = await getAll<{ received_at: string; status: string; records_upserted: number | null; bytes: number }>(c.env.DB,
-    "SELECT b.received_at, b.status, b.records_upserted, b.bytes FROM ingest_batches b JOIN sources s ON s.id = b.source_id WHERE s.kind = 'manual' ORDER BY b.received_at DESC LIMIT 10");
+  const imports = await getAll<{ received_at: string; status: string; records_upserted: number | null; bytes: number; error: string | null }>(c.env.DB,
+    "SELECT b.received_at, b.status, b.records_upserted, b.bytes, b.error FROM ingest_batches b JOIN sources s ON s.id = b.source_id WHERE s.kind = 'manual' ORDER BY b.received_at DESC LIMIT 10");
   return c.html(page("导入历史", `<form class="card" method="post" action="/import" enctype="multipart/form-data">
 <div class="card-head"><div><h2>${icon("upload", 18)} 导入 Apple Health 历史</h2><p>一次导入，之后由自动化每 1–2 小时补齐最近 7 天</p></div></div>
-<ol class="small" style="margin:0 0 14px;padding-left:18px;line-height:1.8"><li>Health Auto Export → 手动导出，格式 JSON，聚合选「小时」。</li><li>时间范围选过去 1–2 年；文件太大就按半年分几次。</li><li>上传到这里。系统会补算所有历史日子的每日指标和基线。</li></ol>
+<ol class="small" style="margin:0 0 14px;padding-left:18px;line-height:1.8"><li>Health Auto Export → 手动导出，格式 JSON，聚合选「小时」。</li><li>时间范围选过去 1–2 年。每个文件最多 ${MAX_PAYLOAD_MB} MB；超过就把时间范围缩短到 3 个月一段，分几次导出上传。</li><li>上传到这里。系统会补算所有历史日子的每日指标和基线。</li></ol>
 <input type="file" name="file" accept="application/json,.json" required>
 <div class="actions" style="margin-top:12px"><button class="btn primary">上传</button><span class="hint">同一文件重复上传会被识别；重叠的时间段按「指标+时间+设备」去重，不会产生重复数据。</span></div></form>
 <section class="card"><div class="card-head"><div><h2>导入记录</h2></div></div>${imports.length ? `<ul class="list">${imports.map((b) => `<li><span class="ico">${icon("file", 16)}</span>
-<div><strong>${esc(localStamp(b.received_at, c.env.LOCAL_TIME_ZONE))}</strong><span class="sub">${(b.bytes / 1024 / 1024).toFixed(1)} MB · 写入 ${b.records_upserted ?? "—"} 条</span></div>
+<div><strong>${esc(localStamp(b.received_at, c.env.LOCAL_TIME_ZONE))}</strong><span class="sub">${(b.bytes / 1024 / 1024).toFixed(1)} MB · ${b.error === "too_large" ? `超过 ${MAX_PAYLOAD_MB} MB，请按 3 个月一段重新导出上传` : `写入 ${b.records_upserted ?? "—"} 条`}</span></div>
 ${b.status === "processed" ? '<span class="badge success">完成</span>' : b.status === "failed" ? '<span class="badge danger">失败</span>' : '<span class="badge info">处理中</span>'}</li>`).join("")}</ul>` : '<p class="empty">还没有导入过文件</p>'}</section>
 <div class="notice">${icon("info", 18)}<div><strong>其他导入方式</strong><br><span class="small muted">健康报告 PDF、截图识别还没有实现，所以这里不提供上传入口。智能秤、血压计等设备只要写入 Apple Health，就会通过自动化同步过来。</span></div></div>`,
     { path: "/import", subtitle: "设置" }));
 });
 
 app.post("/import", async (c) => {
+  const tooBig = `文件超过 ${MAX_PAYLOAD_MB} MB，请按 3 个月一段分次导出`;
+  // Refuse before reading the body: parsing the form would hold the whole upload in memory first.
+  // Browsers always declare the length of a form upload, so a missing one is refused too.
+  const declared = Number(c.req.header("content-length"));
+  if (!Number.isFinite(declared) || declared <= 0) return c.text("请从导入页面上传文件", 411);
+  if (declared > MAX_PAYLOAD_BYTES + 64 * 1024) return c.text(tooBig, 413);
   const form = await c.req.parseBody();
   const file = form.file;
   if (!(file instanceof File) || !file.size) return c.text("请选择文件", 400);
-  if (file.size > MAX_PAYLOAD_BYTES) return c.text("文件超过 50 MB，请缩短时间范围分次导出", 413);
+  if (file.size > MAX_PAYLOAD_BYTES) return c.text(tooBig, 413);
   const result = await acceptPayload(c.env, await manualSourceId(c.env.DB), new Uint8Array(await file.arrayBuffer()));
   return c.html(page(result.duplicate ? "已导入过" : "已接收", `<div class="notice ${result.duplicate ? "info" : "success"}">${icon(result.duplicate ? "info" : "check", 18)}<div>
 <strong>${result.duplicate ? "这份文件之前已经导入过，没有重复写入。" : "已接收，后台处理中。"}</strong><br><span class="small">处理结果会显示在 <a href="/import">导入记录</a> 和 <a href="/data">数据</a> 页。</span></div></div>`,
@@ -130,7 +137,7 @@ const KEEP_ON_DELETE = new Set(["sources", "app_grants", "data_access_log"]);
 
 app.get("/privacy", async (c) => {
   const sources = await getAll<{ id: string; name: string }>(c.env.DB, "SELECT id, name FROM sources ORDER BY created_at");
-  const sharing = await sharingCard(c.env.DB);
+  const sharing = await sharingCard(c.env.DB, c.env.LOCAL_TIME_ZONE);
   return c.html(page("导出与删除", `${sharing}<section class="card"><div class="card-head"><div><h2>${icon("shield", 18)} 你的数据</h2><p>只有你能访问（Cloudflare Access 登录）。默认不与 Coachchalk、Time Pilot、教练、学生或家长共享。</p></div></div>
 <div class="actions"><a class="btn primary" href="/export.json">下载全部数据（JSON）</a><span class="hint">令牌哈希不会被导出。原始数据包以 AES-256-GCM 加密保存在 R2。</span></div></section>
 <form class="card" method="post" action="/delete" style="border-color:var(--color-danger-border)"><div class="card-head"><div><h2>删除数据</h2><p>永久删除，无法恢复</p></div></div>
@@ -204,9 +211,9 @@ async function hourly(env: Env, now: Date) {
 export default {
   fetch: app.fetch,
   async queue(batch: MessageBatch<IngestMessage>, env: Env) {
+    // One failing message is retried alone; the others in the batch still go through.
     for (const message of batch.messages) {
-      await processBatch(env, message.body.batchId);
-      message.ack();
+      try { await processBatch(env, message.body.batchId); message.ack(); } catch { message.retry(); }
     }
   },
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
