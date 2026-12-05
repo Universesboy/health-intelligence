@@ -503,7 +503,9 @@ Defined in YAML above; behaviour notes:
   amber watch, red needs action, grey not enough data, always with text beside.
 - **Metric tile**: label (caption) → number (`numeral-lg`) → one-line source/delta. Empty = 未记录, not 0.
 - **Charts**: server or inline SVG with real values; missing day = gap; personal baseline as a grey band
-  (median ± 1.4826×MAD, 28 days); series colours from the app layer.
+  (median ± 1.4826×MAD, 28 days); series colours from the app layer. Phones have no hover, so a mark's value is
+  never only in a hover title: tapping or dragging across a chart shows the nearest day's date and value in a readout
+  line under it, and arrow keys do the same when the chart has focus.
 - **Empty states**: one dashed 44px row for an empty day; a full empty state only when the whole page is empty, with
   one primary action.
 - **Forms**: 40px inputs, `{colors.border-input}` outline, labels above, errors in danger with text. Copy never
@@ -641,8 +643,8 @@ them, follow the repo you are in.
 Revision 1 — 2026-12-02. First family-level DESIGN.md compiled from the three repos. No token values changed.
 
 Revision 3 — 2026-12-05. Voice: local time zone, verb-first daily focus. Components: honest save copy with visible
-confirmation; delta colour by direction. Responsive: phone Board hero without decorative plates. No token values
-changed.
+confirmation; delta colour by direction; charts readable by tap and keyboard. Responsive: phone Board hero without
+decorative plates. No token values changed.
 
 Revision 2 — 2026-12-03. Responsive Behavior: phone stability rules (16px text fields, nothing under the bottom nav,
 nav steps aside for the keyboard). No token values changed.
@@ -653,4 +655,5 @@ nav steps aside for the keyboard). No token values changed.
 |---|---|---|---|---|
 | 2026-12-03 | Coachchalk | Today › assistant preview (iPhone PWA) | Confirm button hidden under the bottom nav; 15px textarea made iOS zoom the page, nav stuck mid-screen, page swam | Responsive Behavior › Phone stability / rev 2 |
 | 2026-12-03 | Coachchalk | Club court receipt page (/api/public/court) | Plain page off-brand (black button, no mark, no dark mode), Chinese and English mixed in one line ("1 片 court"), back-to-back times answered line by line | Shared public-page shell (lib/public-page.ts) used by every outside-facing page; page follows the request's language. No rule change: Components › Buttons and Voice already cover it |
+| 2026-12-05 | Coach Health | Trends charts (iPhone) | Day values lived only in SVG `<title>` hover text, which iOS never shows; no way to read one day's number on the phone. Review: rest days (0 load) must be readable too, and pinch zoom must keep working over a chart | Components › Charts / rev 3 |
 | 2026-12-05 | Coach Health | Today (iPhone 14 Pro, 393×852) | 3D status plates took ~350pt, check-in on screen 2–3; focus items were observations ("步数低于平常") not actions; "点一下就保存" needed a second tap and showed no confirmation; times shown in UTC; better sleep and fewer lessons coloured as warnings; chips/small buttons 32px | Voice / Components › Forms, Deltas / Responsive / rev 3 |

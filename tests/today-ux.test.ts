@@ -5,6 +5,8 @@ import { seed } from "./helpers/seed";
 import { recomputeAll } from "../src/jobs/derived";
 import { localDate, localStamp } from "../src/lib/time";
 import { baselineTone } from "../src/lib/insights";
+import { ASSETS } from "../src/web/html";
+import { loadChart } from "../src/web/charts";
 import type { Env } from "../src/env";
 
 const tz = "America/Vancouver";
@@ -74,5 +76,46 @@ describe("baseline colours follow what is good for you", () => {
     expect(baselineTone("body_mass", -0.8, -3)).toBe("good");
     expect(baselineTone("body_mass", 0.8, -3)).toBe("watch");
     expect(baselineTone("body_mass", 0.8, null)).toBe("neutral");
+  });
+});
+
+describe("stylesheet and script are cached files", () => {
+  it("pages link fingerprinted assets that are served with a long cache", async () => {
+    const html = await get("/");
+    expect(html).not.toContain("<style>");
+    const css = html.match(/href="(\/assets\/app-[0-9a-f]{8}\.css)"/)?.[1];
+    const js = html.match(/src="(\/assets\/app-[0-9a-f]{8}\.js)"/)?.[1];
+    expect(css && js).toBeTruthy();
+    for (const [path, type] of [[css!, "text/css"], [js!, "text/javascript"]] as const) {
+      const res = await app.fetch(new Request(`http://localhost${path}`), env, ctx);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain(type);
+      expect(res.headers.get("cache-control")).toContain("immutable");
+    }
+  });
+  it("a page from another deploy still gets styles and script, not cached", async () => {
+    const res = await app.fetch(new Request("http://localhost/assets/app-00000000.css"), env, ctx);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const js = await app.fetch(new Request("http://localhost/assets/app-00000000.js"), env, ctx);
+    expect(js.headers.get("content-type")).toContain("text/javascript");
+    expect(await js.text()).toBe(ASSETS.js.body);
+    expect((await app.fetch(new Request("http://localhost/assets/evil.html"), env, ctx)).status).toBe(404);
+  });
+  it("the shell script carries the chart readout, and every load day (rest days too) can be read", () => {
+    expect(ASSETS.js.body).toContain("chart-readout");
+    const svg = loadChart([
+      { date: "2026-12-01", coachingLoad: 300, trainingLoad: 0, acute7: null },
+      { date: "2026-12-02", coachingLoad: 0, trainingLoad: 0, acute7: null },
+      { date: "2026-12-03", coachingLoad: null, trainingLoad: 0, acute7: null },
+    ], "2026-12-01", "2026-12-03");
+    expect(svg.match(/data-d="/g)?.length).toBe(3);
+    expect(svg).toContain('data-d="2026-12-02" data-t="教学负荷 0，训练负荷 0"');
+    expect(svg).toContain("教学缺少强度");
+  });
+  it("chart marks carry the day and value for the touch readout", async () => {
+    const html = await get("/trends");
+    expect(html).toMatch(/<svg class="chart" tabindex="0"/);
+    expect(html).toMatch(/data-x="[\d.]+" data-d="\d{4}-\d{2}-\d{2}" data-t="[^"]+"/);
   });
 });

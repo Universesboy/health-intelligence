@@ -36,6 +36,7 @@ export const CSS = String.raw`
   --series-body:#2a73a8;--series-body-soft:#e4eff8;
   --series-recovery:#0f8f7a;--series-recovery-soft:#dff3ef;
   --band:rgba(30,42,36,.07);
+  --band-strong:rgba(30,42,36,.18);
   --shadow-xs:0 1px 2px rgba(23,32,28,.05);
   --shadow-card:0 1px 0 rgba(255,255,255,.7) inset,0 1px 2px rgba(23,32,28,.05),0 8px 24px -12px rgba(23,32,28,.18);
   --shadow-lift:0 1px 0 rgba(255,255,255,.7) inset,0 2px 4px rgba(23,32,28,.06),0 22px 40px -18px rgba(23,32,28,.32);
@@ -235,6 +236,9 @@ code{font-size:12px;word-break:break-all}
 .chart{width:100%;height:auto;overflow:visible}
 .chart text{font:11px var(--font-sans);fill:var(--color-text-muted)}
 .chart .grid-line{stroke:var(--color-border);stroke-width:1}
+.chart[tabindex]{touch-action:pan-y pinch-zoom;cursor:crosshair}.chart[tabindex]:focus-visible{outline:2px solid var(--color-brand);outline-offset:4px;border-radius:4px}
+.chart .hit{stroke:var(--color-text);stroke-width:2.4}.chart .day-hit.hit{fill:var(--band-strong)}
+.chart-readout{min-height:1.4em;margin:6px 0 0;font-size:var(--text-sm);color:var(--color-text);font-variant-numeric:tabular-nums}
 .chart-meta{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;color:var(--color-text-muted);font-size:var(--text-xs)}
 .chart-meta i{display:inline-block;width:10px;height:10px;margin-right:4px;border-radius:2px;vertical-align:-1px}
 .legend-band{background:var(--band);border:1px dashed var(--color-border-strong)}
@@ -395,7 +399,51 @@ if(vv){
   const on=()=>{root.toggleAttribute("data-keyboard",typing()&&Math.abs(vv.scale-1)<0.01&&window.innerHeight-vv.height>150);};
   vv.addEventListener("resize",on);document.addEventListener("focusin",on);document.addEventListener("focusout",()=>setTimeout(on,100));on();
 }
+  // Charts: phones have no hover, so tap or drag shows the nearest day; arrow keys do the same.
+  for(const svg of document.querySelectorAll("svg.chart[tabindex]")){
+    const marks=[...svg.querySelectorAll("[data-x]")];if(!marks.length)continue;
+    const xs=[...new Set(marks.map((m)=>+m.dataset.x))].sort((a,b)=>a-b);
+    const out=document.createElement("p");out.className="chart-readout";out.setAttribute("aria-live","polite");
+    out.textContent="点按或拖动图表查看某一天";svg.after(out);
+    let at=-1;const hint=out.textContent;
+    const clear=()=>{at=-1;out.textContent=hint;for(const m of svg.querySelectorAll(".hit"))m.classList.remove("hit");};
+    const show=(i)=>{
+      at=Math.max(0,Math.min(xs.length-1,i));const x=xs[at];
+      const day=marks.filter((m)=>+m.dataset.x===x);
+      for(const m of svg.querySelectorAll(".hit"))m.classList.remove("hit");
+      for(const m of day)m.classList.add("hit");
+      out.textContent=day[0].dataset.d.slice(5)+"　"+[...new Set(day.map((m)=>m.dataset.t))].join("，");
+    };
+    const pick=(e)=>{
+      const ctm=svg.getScreenCTM();if(!ctm)return;
+      const x=new DOMPoint(e.clientX,e.clientY).matrixTransform(ctm.inverse()).x;
+      let best=0;for(let i=1;i<xs.length;i++)if(Math.abs(xs[i]-x)<Math.abs(xs[best]-x))best=i;
+      show(best);
+    };
+    svg.addEventListener("pointerdown",pick);
+    svg.addEventListener("pointermove",(e)=>{if(e.pointerType==="mouse"||e.buttons)pick(e);});
+    svg.addEventListener("pointerleave",(e)=>{if(e.pointerType==="mouse"&&!svg.matches(":focus-visible"))clear();});
+    svg.addEventListener("blur",clear);
+    svg.addEventListener("keydown",(e)=>{
+      if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();show(at<0?xs.length-1:at+(e.key==="ArrowRight"?1:-1));}
+    });
+  }
 })();`;
+
+/** FNV-1a, enough to give each build of the stylesheet/script its own URL. */
+function fingerprint(text: string) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+/**
+ * The stylesheet and shell script are served once and cached for a year (the URL changes when they
+ * change), instead of ~8 KB (gzip) inline in every page. See brand-routes.ts.
+ */
+export const ASSETS = {
+  css: { path: `/assets/app-${fingerprint(CSS)}.css`, body: CSS, type: "text/css; charset=utf-8" },
+  js: { path: `/assets/app-${fingerprint(SHELL_JS)}.js`, body: SHELL_JS, type: "text/javascript; charset=utf-8" },
+} as const;
 
 type NavItem = { href: string; label: string; icon: IconName };
 const NAV: NavItem[] = [
@@ -429,7 +477,7 @@ export function page(title: string, body: string, opts: PageOptions = { path: ""
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="${BRAND.shortName}"><meta name="application-name" content="${BRAND.shortName}">
 <meta name="apple-mobile-web-app-status-bar-style" content="default"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="${FONTS}"><style>${CSS}</style></head><body>
+<link rel="stylesheet" href="${FONTS}"><link rel="stylesheet" href="${ASSETS.css.path}"><script src="${ASSETS.js.path}" defer></script></head><body>
 <aside class="sidebar" aria-label="主导航">
   <a class="brand-lockup" href="/">${brandMark()}<div><strong>Coach Health</strong><small>by Coachchalk</small></div></a>
   <nav class="nav">${NAV.map((n) => `<a href="${n.href}"${current(n.href)}>${icon(n.icon, 18)}${n.label}</a>`).join("")}
@@ -442,6 +490,5 @@ export function page(title: string, body: string, opts: PageOptions = { path: ""
 <main class="content" id="main">${body}</main>
 </div>
 <nav class="mobile-nav" aria-label="主导航">${NAV.map((n) => `<a href="${n.href}"${current(n.href)}>${icon(n.icon, 20)}${n.label}</a>`).join("")}</nav>
-<script>${SHELL_JS}</script>
 </body></html>`;
 }
