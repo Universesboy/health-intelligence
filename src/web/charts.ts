@@ -7,6 +7,11 @@ import { esc } from "./html";
 const W = 600;
 const PAD = { l: 44, r: 12, t: 12, b: 26 };
 
+/** Touch/keyboard readout hooks (see SHELL_JS): x in viewBox units, the day, and what to read out. */
+function hit(xv: number, date: string, text: string) {
+  return ` data-x="${xv.toFixed(1)}" data-d="${date}" data-t="${esc(text)}"`;
+}
+
 export interface Band { low: number; high: number; label: string }
 
 function days(from: string, to: string) {
@@ -58,7 +63,7 @@ export function barChart(s: ChartSpec): string {
   const y = (v: number) => PAD.t + (1 - (v - lo) / (hi - lo)) * (h - PAD.t - PAD.b);
   const bw = Math.max(1.5, Math.min(14, slot * 0.68));
   const band = s.band ? `<rect x="${PAD.l}" width="${W - PAD.l - PAD.r}" y="${y(s.band.high).toFixed(1)}" height="${Math.max(1, y(s.band.low) - y(s.band.high)).toFixed(1)}" fill="var(--band)"/>` : "";
-  const bars = pts.map((p) => `<rect x="${(x(p.date) - bw / 2).toFixed(1)}" y="${y(p.value).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0, y(lo) - y(p.value)).toFixed(1)}" rx="${Math.min(3, bw / 2).toFixed(1)}" fill="${s.color}"><title>${p.date} ${fmt(p.value, digits)} ${esc(s.unit)}</title></rect>`).join("");
+  const bars = pts.map((p) => `<rect x="${(x(p.date) - bw / 2).toFixed(1)}" y="${y(p.value).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0, y(lo) - y(p.value)).toFixed(1)}" rx="${Math.min(3, bw / 2).toFixed(1)}" fill="${s.color}"${hit(x(p.date), p.date, `${fmt(p.value, digits)} ${s.unit}`)}><title>${p.date} ${fmt(p.value, digits)} ${esc(s.unit)}</title></rect>`).join("");
   const target = s.target != null ? `<line x1="${PAD.l}" x2="${W - PAD.r}" y1="${y(s.target).toFixed(1)}" y2="${y(s.target).toFixed(1)}" stroke="var(--color-brand)" stroke-dasharray="4 4"/>` : "";
   return frame(h, s, `${axis(h, lo, hi, digits, s.from, s.to, x)}${band}${bars}${target}`, pts.length);
 }
@@ -83,7 +88,7 @@ export function trendChart(s: ChartSpec & { smooth?: number }): string {
     path += `${cmd}${x(p.date).toFixed(1)},${y(p.value).toFixed(1)}`; prev = p.date;
   }
   const band = s.band ? `<rect x="${PAD.l}" width="${W - PAD.l - PAD.r}" y="${y(s.band.high).toFixed(1)}" height="${Math.max(1, y(s.band.low) - y(s.band.high)).toFixed(1)}" fill="var(--band)"/>` : "";
-  const dots = pts.map((p) => `<circle cx="${x(p.date).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3" fill="var(--color-surface)" stroke="${s.color}" stroke-width="1.6"><title>${p.date} ${fmt(p.value, digits)} ${esc(s.unit)}</title></circle>`).join("");
+  const dots = pts.map((p) => `<circle cx="${x(p.date).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3" fill="var(--color-surface)" stroke="${s.color}" stroke-width="1.6"${hit(x(p.date), p.date, `${fmt(p.value, digits)} ${s.unit}`)}><title>${p.date} ${fmt(p.value, digits)} ${esc(s.unit)}</title></circle>`).join("");
   const target = s.target != null ? `<line x1="${PAD.l}" x2="${W - PAD.r}" y1="${y(s.target).toFixed(1)}" y2="${y(s.target).toFixed(1)}" stroke="var(--color-brand)" stroke-dasharray="4 4"/><text x="${W - PAD.r}" y="${(y(s.target) - 5).toFixed(1)}" text-anchor="end">目标 ${fmt(s.target, digits)}</text>` : "";
   const line = pts.length > 1 ? `<path d="${path}" fill="none" stroke="${s.color}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>` : "";
   return frame(h, s, `${axis(h, lo, hi, digits, s.from, s.to, x)}${band}${target}${line}${dots}`, pts.length);
@@ -101,17 +106,17 @@ export function loadChart(rows: { date: string; coachingLoad: number | null; tra
   let bars = ""; let path = ""; let prev = false;
   for (const r of pts) {
     const c = r.coachingLoad ?? 0; const t = r.trainingLoad ?? 0;
-    if (c) bars += `<rect x="${(x(r.date) - bw / 2).toFixed(1)}" y="${y(c).toFixed(1)}" width="${bw.toFixed(1)}" height="${(y(0) - y(c)).toFixed(1)}" fill="var(--series-load)"><title>${r.date} 教学负荷 ${fmt(c, 0)}</title></rect>`;
-    if (t) bars += `<rect x="${(x(r.date) - bw / 2).toFixed(1)}" y="${y(c + t).toFixed(1)}" width="${bw.toFixed(1)}" height="${(y(c) - y(c + t)).toFixed(1)}" fill="var(--series-recovery)"><title>${r.date} 训练负荷 ${fmt(t, 0)}</title></rect>`;
-    if (r.coachingLoad === null || r.trainingLoad === null) bars += `<circle cx="${x(r.date).toFixed(1)}" cy="${(y(0) - 3).toFixed(1)}" r="3" fill="var(--color-text-muted)"><title>${r.date} 缺少强度</title></circle>`;
+    if (c) bars += `<rect x="${(x(r.date) - bw / 2).toFixed(1)}" y="${y(c).toFixed(1)}" width="${bw.toFixed(1)}" height="${(y(0) - y(c)).toFixed(1)}" fill="var(--series-load)"${hit(x(r.date), r.date, `教学负荷 ${fmt(c, 0)}`)}><title>${r.date} 教学负荷 ${fmt(c, 0)}</title></rect>`;
+    if (t) bars += `<rect x="${(x(r.date) - bw / 2).toFixed(1)}" y="${y(c + t).toFixed(1)}" width="${bw.toFixed(1)}" height="${(y(c) - y(c + t)).toFixed(1)}" fill="var(--series-recovery)"${hit(x(r.date), r.date, `训练负荷 ${fmt(t, 0)}`)}><title>${r.date} 训练负荷 ${fmt(t, 0)}</title></rect>`;
+    if (r.coachingLoad === null || r.trainingLoad === null) bars += `<circle cx="${x(r.date).toFixed(1)}" cy="${(y(0) - 3).toFixed(1)}" r="3" fill="var(--color-text-muted)"${hit(x(r.date), r.date, "缺少强度")}><title>${r.date} 缺少强度</title></circle>`;
     if (r.acute7 != null) { path += `${prev ? "L" : "M"}${x(r.date).toFixed(1)},${y(r.acute7).toFixed(1)}`; prev = true; } else prev = false;
   }
   const line = path ? `<path d="${path}" fill="none" stroke="var(--color-brand)" stroke-width="2" stroke-linejoin="round"/>` : "";
-  return `<svg class="chart wide" viewBox="0 0 ${W} ${height}" role="img" aria-label="每日负荷，${pts.length} 天">${axis(height, lo, hi, 0, from, to, x, W)}${bars}${line}</svg>`;
+  return `<svg class="chart wide"${pts.length ? ' tabindex="0"' : ""} viewBox="0 0 ${W} ${height}" role="img" aria-label="每日负荷，${pts.length} 天">${axis(height, lo, hi, 0, from, to, x, W)}${bars}${line}</svg>`;
 }
 
 function frame(h: number, s: ChartSpec, inner: string, n: number) {
-  return `<svg class="chart" viewBox="0 0 ${W} ${h}" role="img" aria-label="${esc(s.label)}，${n} 天有数据">${inner}</svg>`;
+  return `<svg class="chart"${n ? ' tabindex="0"' : ""} viewBox="0 0 ${W} ${h}" role="img" aria-label="${esc(s.label)}，${n} 天有数据">${inner}</svg>`;
 }
 
 /** Tiny line for tiles. Gaps stay gaps. */

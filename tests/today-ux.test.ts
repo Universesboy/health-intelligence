@@ -76,3 +76,24 @@ describe("baseline colours follow what is good for you", () => {
     expect(baselineTone("body_mass", 0.8, null)).toBe("neutral");
   });
 });
+
+describe("stylesheet and script are cached files", () => {
+  it("pages link fingerprinted assets that are served with a long cache", async () => {
+    const html = await get("/");
+    expect(html).not.toContain("<style>");
+    const css = html.match(/href="(\/assets\/app-[0-9a-f]{8}\.css)"/)?.[1];
+    const js = html.match(/src="(\/assets\/app-[0-9a-f]{8}\.js)"/)?.[1];
+    expect(css && js).toBeTruthy();
+    for (const [path, type] of [[css!, "text/css"], [js!, "text/javascript"]] as const) {
+      const res = await app.fetch(new Request(`http://localhost${path}`), env, ctx);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain(type);
+      expect(res.headers.get("cache-control")).toContain("immutable");
+    }
+  });
+  it("chart marks carry the day and value for the touch readout", async () => {
+    const html = await get("/trends");
+    expect(html).toMatch(/<svg class="chart" tabindex="0"/);
+    expect(html).toMatch(/data-x="[\d.]+" data-d="\d{4}-\d{2}-\d{2}" data-t="[^"]+"/);
+  });
+});
