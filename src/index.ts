@@ -19,7 +19,8 @@ export { TimePilotRecoveryFeed } from "./feed";
 const app = new Hono<AppEnv>();
 
 // Security headers on every response (no framing by other sites, no MIME sniffing, no referrer leaks).
-app.use("*", secureHeaders({ referrerPolicy: "same-origin" })); // Referer only to our own pages (the CSRF fallback uses it)
+// Referer only to our own pages (the CSRF fallback uses it); icons stay loadable from other coachchalk.com apps.
+app.use("*", secureHeaders({ referrerPolicy: "same-origin", crossOriginResourcePolicy: "same-site" }));
 
 app.get("/healthz", (c) => c.text("ok"));
 

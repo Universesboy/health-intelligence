@@ -61,8 +61,16 @@ const list = (v: unknown) => (Array.isArray(v) ? v : v === undefined ? [] : [v])
 export function parseSnapshot(payload: string): { focus: Finding[]; changes: Finding[] } | null {
   try {
     const p = JSON.parse(payload) as { focus?: unknown; changes?: unknown };
-    return Array.isArray(p.focus) && Array.isArray(p.changes) ? { focus: p.focus as Finding[], changes: p.changes as Finding[] } : null;
+    if (!Array.isArray(p.focus) || !Array.isArray(p.changes)) return null;
+    const ok = (f: unknown): f is Finding => typeof f === "object" && f !== null && typeof (f as Finding).title === "string";
+    return { focus: p.focus.filter(ok), changes: p.changes.filter(ok) };
   } catch { return null; }
+}
+
+/** Coachchalk status from the last hourly run. A failed run stores only an error name, not JSON. */
+export function coachchalkStatus(detail: string | null | undefined): string | undefined {
+  if (!detail) return undefined;
+  try { const v = JSON.parse(detail) as { coachchalk?: unknown }; return typeof v.coachchalk === "string" ? v.coachchalk : undefined; } catch { return undefined; }
 }
 
 function findingItem(f: Finding, dark = false) {
@@ -536,7 +544,7 @@ ${history.length ? history.map((h) => { const p = parseSnapshot(h.payload); if (
     const list28 = analyses(coverage, goal); const score = readinessScore(list28); const skip = notNeeded(list28);
     const hae = sources.filter((s) => s.kind === "health_auto_export" && !s.revoked_at);
     const haeLast = hae.map((s) => s.last_seen_at).filter(Boolean).sort().at(-1) ?? null;
-    const job = jobs[0]; const coach = job?.detail ? (JSON.parse(job.detail) as { coachchalk?: string }).coachchalk : undefined;
+    const job = jobs[0]; const coach = coachchalkStatus(job?.detail);
     const ago = (iso: string | null) => { if (!iso) return "从未"; const h = (Date.now() - Date.parse(iso)) / 3_600_000; return h < 1 ? "1 小时内" : h < 48 ? `${Math.round(h)} 小时前` : `${Math.round(h / 24)} 天前`; };
     type Src = { name: string; ic: IconName; status: "live" | "available" | "stale" | "setup" | "device" | "planned" | "na"; detail: string };
     const catalog: Src[] = [
