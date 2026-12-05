@@ -133,7 +133,9 @@ describe("Access token parsing never crashes", () => {
 describe("history import size", () => {
   const upload = (bytes: number, headers: Record<string, string> = {}) => {
     const form = new FormData(); form.set("file", new File([new Uint8Array(bytes)], "export.json", { type: "application/json" }));
-    return app.fetch(new Request("http://localhost/import", { method: "POST", body: form, headers: { origin: "http://localhost", ...headers } }), env, ctx);
+    const encoded = new Response(form); // what a browser sends: a multipart body with its declared length
+    return encoded.arrayBuffer().then((body) => app.fetch(new Request("http://localhost/import", { method: "POST", body,
+      headers: { origin: "http://localhost", "content-type": encoded.headers.get("content-type")!, "content-length": String(body.byteLength), ...headers } }), env, ctx));
   };
   it("refuses a file over 10 MB with a message that says how to split it", async () => {
     const res = await upload(10 * 1024 * 1024 + 1);
@@ -144,6 +146,25 @@ describe("history import size", () => {
     const res = await app.fetch(new Request("http://localhost/import", { method: "POST", body: "x",
       headers: { origin: "http://localhost", "content-length": String(60 * 1024 * 1024), "content-type": "multipart/form-data; boundary=x" } }), env, ctx);
     expect(res.status).toBe(413);
+  });
+  it("an upload without a declared length is refused", async () => {
+    const res = await app.fetch(new Request("http://localhost/import", { method: "POST", body: "x", headers: { origin: "http://localhost", "content-type": "multipart/form-data; boundary=x" } }), env, ctx);
+    expect(res.status).toBe(411);
+  });
+  it("a chunked body is cut off as soon as it passes the limit", async () => {
+    const { readCapped } = await import("../src/ingest/process");
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({ pull(ctrl) { sent += 1024 * 1024; ctrl.enqueue(new Uint8Array(1024 * 1024)); } });
+    expect(await readCapped(stream, 3 * 1024 * 1024)).toBeNull();
+    expect(sent).toBeLessThan(6 * 1024 * 1024);
+    expect((await readCapped(new Response("abc").body))?.byteLength).toBe(3);
+  });
+  it("a queued batch accepted under the old 50 MB limit fails cleanly instead of crashing the consumer", async () => {
+    const { processBatch } = await import("../src/ingest/process");
+    raw.prepare("INSERT INTO ingest_batches (id, source_id, received_at, payload_sha256, bytes, r2_key, status) VALUES ('big1', 'quick', '2026-12-01T00:00:00Z', 'h', 31457280, 'k/big1', 'queued')").run();
+    const fake = { ...env, RAW: { head: async () => ({ size: 30 * 1024 * 1024 }), get: async () => { throw new Error("should not read"); } } } as unknown as Env;
+    await processBatch(fake, "big1");
+    expect(raw.prepare("SELECT status, error FROM ingest_batches WHERE id = 'big1'").get()).toEqual({ status: "failed", error: "too_large" });
   });
   it("the import page states the limit", async () => {
     expect(await (await app.fetch(new Request("http://localhost/import"), env, ctx)).text()).toContain("最多 10 MB");

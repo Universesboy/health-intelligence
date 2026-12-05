@@ -32,8 +32,12 @@ export async function verifyAccessJwt(token: string, teamDomain: string, audienc
   let header: { alg?: string; kid?: string };
   try { header = base64UrlJson(encodedHeader); } catch { return null; }
   if (!header || typeof header !== "object" || header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) return null;
-  let key = (await accessKeys(teamDomain)).find((candidate) => candidate.kid === header.kid);
-  if (!key) key = (await accessKeys(teamDomain, true)).find((candidate) => candidate.kid === header.kid);
+  let key: Jwk | undefined;
+  try {
+    key = (await accessKeys(teamDomain)).find((candidate) => candidate.kid === header.kid);
+    // Refetch for an unknown kid (key rotation), at most once a minute so made-up kids can't force a fetch per request.
+    if (!key && (!jwksCache || Date.now() - jwksCache.fetchedAt > 60_000)) key = (await accessKeys(teamDomain, true)).find((candidate) => candidate.kid === header.kid);
+  } catch { return null; } // signing keys unreachable: treat as not signed in rather than a 500
   if (!key) return null;
   const cryptoKey = await crypto.subtle.importKey("jwk", key, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
   let signature: Uint8Array;
@@ -52,7 +56,8 @@ export async function verifyAccessJwt(token: string, teamDomain: string, audienc
   if (!audiences.includes(audience)) return null;
   if (claims.iss !== `https://${teamDomain}`) return null;
   const seconds = Math.floor(now / 1000);
-  if (!claims.exp || claims.exp < seconds || (claims.nbf && claims.nbf > seconds + 60)) return null;
+  if (typeof claims.exp !== "number" || claims.exp < seconds) return null;
+  if (claims.nbf !== undefined && (typeof claims.nbf !== "number" || claims.nbf > seconds + 60)) return null;
   if (typeof claims.sub !== "string" || !claims.sub || typeof claims.email !== "string" || !claims.email) return null;
   return { userId: claims.sub, email: claims.email.toLowerCase() };
 }

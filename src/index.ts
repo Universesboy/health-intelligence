@@ -5,7 +5,7 @@ import { requireAccess, requireSourceToken, type AppEnv } from "./lib/auth";
 import { sameOriginWrites } from "./lib/csrf";
 import { newToken, sha256Hex } from "./lib/crypto";
 import { localDate, localStamp } from "./lib/time";
-import { acceptPayload, MAX_PAYLOAD_BYTES, MAX_PAYLOAD_MB, processBatch } from "./ingest/process";
+import { acceptPayload, MAX_PAYLOAD_BYTES, MAX_PAYLOAD_MB, processBatch, readCapped } from "./ingest/process";
 import { importCoachchalk } from "./jobs/coachchalk";
 import { recomputeAll } from "./jobs/derived";
 import { esc, page } from "./web/html";
@@ -32,9 +32,9 @@ registerBrandRoutes(app);
 app.post("/ingest/hae", requireSourceToken, async (c) => {
   const declared = Number(c.req.header("content-length") ?? 0);
   if (declared > MAX_PAYLOAD_BYTES) return c.json({ error: "payload_too_large" }, 413);
-  const body = new Uint8Array(await c.req.arrayBuffer());
+  const body = await readCapped(c.req.raw.body);
+  if (!body) return c.json({ error: "payload_too_large" }, 413);
   if (!body.byteLength) return c.json({ error: "empty_body" }, 400);
-  if (body.byteLength > MAX_PAYLOAD_BYTES) return c.json({ error: "payload_too_large" }, 413);
   const result = await acceptPayload(c.env, c.get("sourceId"), body);
   return c.json({ ok: true, batch: result.batchId, duplicate: result.duplicate }, 202);
 });
@@ -98,15 +98,15 @@ async function manualSourceId(db: D1Database) {
 }
 
 app.get("/import", async (c) => {
-  const imports = await getAll<{ received_at: string; status: string; records_upserted: number | null; bytes: number }>(c.env.DB,
-    "SELECT b.received_at, b.status, b.records_upserted, b.bytes FROM ingest_batches b JOIN sources s ON s.id = b.source_id WHERE s.kind = 'manual' ORDER BY b.received_at DESC LIMIT 10");
+  const imports = await getAll<{ received_at: string; status: string; records_upserted: number | null; bytes: number; error: string | null }>(c.env.DB,
+    "SELECT b.received_at, b.status, b.records_upserted, b.bytes, b.error FROM ingest_batches b JOIN sources s ON s.id = b.source_id WHERE s.kind = 'manual' ORDER BY b.received_at DESC LIMIT 10");
   return c.html(page("导入历史", `<form class="card" method="post" action="/import" enctype="multipart/form-data">
 <div class="card-head"><div><h2>${icon("upload", 18)} 导入 Apple Health 历史</h2><p>一次导入，之后由自动化每 1–2 小时补齐最近 7 天</p></div></div>
-<ol class="small" style="margin:0 0 14px;padding-left:18px;line-height:1.8"><li>Health Auto Export → 手动导出，格式 JSON，聚合选「小时」。</li><li>时间范围选过去 1–2 年。每个文件最多 ${MAX_PAYLOAD_MB} MB（大约半年的小时数据），超过就按 3 个月一段分几次导出。</li><li>上传到这里。系统会补算所有历史日子的每日指标和基线。</li></ol>
+<ol class="small" style="margin:0 0 14px;padding-left:18px;line-height:1.8"><li>Health Auto Export → 手动导出，格式 JSON，聚合选「小时」。</li><li>时间范围选过去 1–2 年。每个文件最多 ${MAX_PAYLOAD_MB} MB；超过就把时间范围缩短到 3 个月一段，分几次导出上传。</li><li>上传到这里。系统会补算所有历史日子的每日指标和基线。</li></ol>
 <input type="file" name="file" accept="application/json,.json" required>
 <div class="actions" style="margin-top:12px"><button class="btn primary">上传</button><span class="hint">同一文件重复上传会被识别；重叠的时间段按「指标+时间+设备」去重，不会产生重复数据。</span></div></form>
 <section class="card"><div class="card-head"><div><h2>导入记录</h2></div></div>${imports.length ? `<ul class="list">${imports.map((b) => `<li><span class="ico">${icon("file", 16)}</span>
-<div><strong>${esc(localStamp(b.received_at, c.env.LOCAL_TIME_ZONE))}</strong><span class="sub">${(b.bytes / 1024 / 1024).toFixed(1)} MB · 写入 ${b.records_upserted ?? "—"} 条</span></div>
+<div><strong>${esc(localStamp(b.received_at, c.env.LOCAL_TIME_ZONE))}</strong><span class="sub">${(b.bytes / 1024 / 1024).toFixed(1)} MB · ${b.error === "too_large" ? `超过 ${MAX_PAYLOAD_MB} MB，请按 3 个月一段重新导出上传` : `写入 ${b.records_upserted ?? "—"} 条`}</span></div>
 ${b.status === "processed" ? '<span class="badge success">完成</span>' : b.status === "failed" ? '<span class="badge danger">失败</span>' : '<span class="badge info">处理中</span>'}</li>`).join("")}</ul>` : '<p class="empty">还没有导入过文件</p>'}</section>
 <div class="notice">${icon("info", 18)}<div><strong>其他导入方式</strong><br><span class="small muted">健康报告 PDF、截图识别还没有实现，所以这里不提供上传入口。智能秤、血压计等设备只要写入 Apple Health，就会通过自动化同步过来。</span></div></div>`,
     { path: "/import", subtitle: "设置" }));
@@ -115,7 +115,10 @@ ${b.status === "processed" ? '<span class="badge success">完成</span>' : b.sta
 app.post("/import", async (c) => {
   const tooBig = `文件超过 ${MAX_PAYLOAD_MB} MB，请按 3 个月一段分次导出`;
   // Refuse before reading the body: parsing the form would hold the whole upload in memory first.
-  if (Number(c.req.header("content-length") ?? 0) > MAX_PAYLOAD_BYTES + 64 * 1024) return c.text(tooBig, 413);
+  // Browsers always declare the length of a form upload, so a missing one is refused too.
+  const declared = Number(c.req.header("content-length"));
+  if (!Number.isFinite(declared) || declared <= 0) return c.text("请从导入页面上传文件", 411);
+  if (declared > MAX_PAYLOAD_BYTES + 64 * 1024) return c.text(tooBig, 413);
   const form = await c.req.parseBody();
   const file = form.file;
   if (!(file instanceof File) || !file.size) return c.text("请选择文件", 400);
