@@ -144,7 +144,7 @@ export function ring(percent: number, label: string): string {
 <defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c8f169"/><stop offset="1" stop-color="#2f8f5b"/></linearGradient>
 <radialGradient id="rf" cx=".35" cy=".3" r=".8"><stop offset="0" style="stop-color:var(--ring-face-1)"/><stop offset="1" style="stop-color:var(--ring-face-2)"/></radialGradient></defs>
 <circle cx="64" cy="64" r="58" fill="url(#rf)" stroke="var(--color-border)"/>
-<circle cx="64" cy="64" r="${r}" fill="none" stroke="var(--color-surface-muted)" stroke-width="10"/>
+<circle cx="64" cy="64" r="${r}" fill="none" stroke="var(--ring-track)" stroke-width="10"/>
 <circle cx="64" cy="64" r="${r}" fill="none" stroke="url(#rg)" stroke-width="10" stroke-linecap="round" stroke-dasharray="${((p / 100) * c).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 64 64)"/></svg>
 <div class="center"><b>${p}</b><small>${esc(label)}</small></div></div>`;
 }

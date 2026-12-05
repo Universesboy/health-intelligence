@@ -132,7 +132,9 @@ describe("dark theme follows the phone", () => {
     const html = await get("/");
     expect(html).toContain('<meta name="theme-color" content="#121915" media="(prefers-color-scheme: dark)">');
     expect(ASSETS.css.body).toContain("color-scheme:light dark");
-    const dark = ASSETS.css.body.slice(ASSETS.css.body.indexOf("@media (prefers-color-scheme:dark){:root{"));
+    const start = ASSETS.css.body.indexOf("@media (prefers-color-scheme:dark){:root{");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const dark = ASSETS.css.body.slice(start, ASSETS.css.body.indexOf("}}", start));
     for (const token of ["--color-bg:#121915", "--color-surface:#1a231e", "--color-text:#eceee4", "--color-brand-ink:#c8f169", "--color-on-danger:#1a0f0d"]) expect(dark).toContain(token);
   });
 });

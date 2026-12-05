@@ -450,8 +450,10 @@ lifted so every text pair is at least 4.5:1 on canvas, surface and surface-muted
 Where light uses Board as a text or line colour on a light surface (active nav, brand pills, chart target and mean
 lines, selected chips), dark uses Chalk `{colors.accent}` instead, and the primary button gets a
 `{colors.dark.primary-border}` hairline. Danger buttons put `{colors.dark.on-danger}` text on the lighter danger fill. Translucent bars (top bar, sidebar,
-phone nav) use the dark surface at the same opacity. Set `color-scheme: light dark` and the `theme-color` meta for
-both schemes, so form controls, scrollbars and the iOS status bar follow. Adopted first in Coach Health
+phone nav) use the dark surface, a little more opaque than in light (about .8–.9) so text behind them stays quiet.
+Text on Chalk and the checked-choice fill stay Board #1e2a24 in both themes. Set `color-scheme: light dark` and the `theme-color` meta for
+both schemes, so form controls, scrollbars and the iOS status bar follow. The web manifest has no per-scheme colours, so
+its `theme_color` / `background_color` stay Paper. Adopted first in Coach Health
 (2026-12-05); Coachchalk and Performance follow in their own PRs.
 
 ### Measured contrast (WCAG 2.x)

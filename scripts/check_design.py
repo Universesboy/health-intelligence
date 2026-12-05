@@ -16,6 +16,12 @@ text = open(sys.argv[1] if len(sys.argv) > 1 else 'DESIGN.md', encoding='utf-8')
 _, fm, body = text.split('---\n', 2)
 d = yaml.safe_load(fm)
 errors, warnings = [], []
+def has(group, key):
+    node = d.get(group, {})
+    for part in key.split('.'):
+        if not isinstance(node, dict) or part not in node: return False
+        node = node[part]
+    return True
 allowed = {'backgroundColor', 'textColor', 'typography', 'rounded', 'padding', 'size', 'height', 'width'}
 if 'primary' not in d.get('colors', {}): errors.append('colors.primary missing')
 for name, comp in d.get('components', {}).items():
@@ -23,27 +29,24 @@ for name, comp in d.get('components', {}).items():
         if k not in allowed: warnings.append(f'{name}: unknown property {k}')
         for ref in re.findall(r'\{([^}]+)\}', str(v)):
             g, _, key = ref.partition('.')
-            if key not in d.get(g, {}): errors.append(f'{name}: broken ref {{{ref}}}')
+            if not has(g, key): errors.append(f'{name}: broken ref {{{ref}}}')
     bg, tx = comp.get('backgroundColor', ''), comp.get('textColor', '')
     if bg.startswith('{colors.') and tx.startswith('{colors.'):
         b, t = d['colors'].get(bg[8:-1]), d['colors'].get(tx[8:-1])
-        if b and t and ratio(b, t) < 4.5: warnings.append(f'{name}: contrast {ratio(b, t):.2f} < 4.5')
+        if isinstance(b, str) and isinstance(t, str) and ratio(b, t) < 4.5: warnings.append(f'{name}: contrast {ratio(b, t):.2f} < 4.5')
 # Dark theme: the same text pairs must still read (>= 4.5:1), and every dark token must name a light one.
 dark = d.get('colors', {}).get('dark', {})
 if dark:
     full = {**{k: v for k, v in d['colors'].items() if isinstance(v, str)}, **dark}
-    for k in dark:
-        if k not in d['colors']: warnings.append(f'colors.dark.{k}: no light token of that name')
-    for t in ['ink', 'ink-secondary', 'ink-muted', 'ink-placeholder', 'success', 'warning', 'danger', 'info', 'ai']:
-        for bg in ['canvas', 'surface', 'surface-muted'] + ([t + '-soft'] if t + '-soft' in full else []):
-            if ratio(full[t], full[bg]) < 4.5: errors.append(f'dark: {t} on {bg} {ratio(full[t], full[bg]):.2f} < 4.5')
-    if 'on-danger' in full and ratio(full['on-danger'], full['danger']) < 4.5: errors.append('dark: on-danger on danger < 4.5')
-def has(group, key):
-    node = d.get(group, {})
-    for part in key.split('.'):
-        if not isinstance(node, dict) or part not in node: return False
-        node = node[part]
-    return True
+    hexv = lambda k: isinstance(full.get(k), str) and re.fullmatch(r'#[0-9a-fA-F]{6}', full[k])
+    for k, v in dark.items():
+        if k not in d['colors']: errors.append(f'colors.dark.{k}: no light token of that name')
+        if not hexv(k): errors.append(f'colors.dark.{k}: use #rrggbb so contrast can be checked')
+    pairs = [(t, bg) for t in ['ink', 'ink-secondary', 'ink-muted', 'ink-placeholder', 'success', 'warning', 'danger', 'info', 'ai',
+             'series-sleep', 'series-activity', 'series-load', 'series-body', 'series-recovery']
+             for bg in ['canvas', 'surface', 'surface-muted', t + '-soft']] + [('on-danger', 'danger'), ('accent', 'primary-soft')]
+    for t, bg in pairs:
+        if hexv(t) and hexv(bg) and ratio(full[t], full[bg]) < 4.5: errors.append(f'dark: {t} on {bg} {ratio(full[t], full[bg]):.2f} < 4.5')
 for ref in re.findall(r'\{((?:colors|typography|rounded|spacing|motion|components)\.[^}]+)\}', body):
     g, _, key = ref.partition('.')
     if not has(g, key): errors.append(f'body: broken ref {{{ref}}}')
