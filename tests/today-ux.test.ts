@@ -39,7 +39,7 @@ describe("check-in saves on tap", () => {
     expect(await get("/?saved=1")).toContain("已保存");
   });
   it("never redirects to another site", async () => {
-    for (const back of ["//evil.example/x", "/\\evil.example", "https://evil.example", "/\t/evil.example", "/\n/evil.example"]) {
+    for (const back of ["//evil.example/x", "/\\evil.example", "https://evil.example", "/\t/evil.example", "/\n/evil.example", "/.//evil.example", "/..//evil.example", "/%2e//evil.example"]) {
       const res = await post("/checkin/quick", { local_date: today, readiness: "3", back });
       expect(res.headers.get("location")).toBe("/?saved=1");
     }

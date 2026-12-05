@@ -126,7 +126,10 @@ export function sameSitePath(value: unknown, requestUrl: string): string | null 
   if (typeof value !== "string" || !value.startsWith("/")) return null;
   try {
     const own = new URL(requestUrl).origin; const u = new URL(value, requestUrl);
-    return u.origin === own ? `${u.pathname}${u.search}${u.hash}` : null;
+    if (u.origin !== own) return null;
+    // "/.//evil.com" resolves on this site but its path "//evil.com" would leave it as a Location header.
+    if (u.pathname.startsWith("//") || u.pathname.startsWith("/\\")) return null;
+    return `${u.pathname}${u.search}${u.hash}`;
   } catch { return null; }
 }
 
