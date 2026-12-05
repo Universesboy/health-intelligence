@@ -112,6 +112,10 @@ describe("daily actions", () => {
     const one = buildReport({ ...base, series: { coaching_minutes: daily(35, (i) => (i >= 28 ? 240 : 120)) }, readinessLoggedToday: true });
     expect(one.focus[0]?.detail).not.toContain("各项指标都在");
     expect(one.focus[0]?.tone).toBe("neutral");
+    const single = buildReport({ ...base, series: { sleep_hours_device: daily(35, () => 7.5) }, readinessLoggedToday: true });
+    expect(single.focus[0]?.detail).toContain("只有 1 项");
+    const better = buildReport({ ...base, series: { sleep_hours_device: daily(35, (i) => (i >= 28 ? 8.6 : 7.2)), steps: daily(35, () => 9000) }, readinessLoggedToday: true });
+    expect(better.focus.map((f) => f.detail).join()).not.toContain("各项指标都在");
   });
   it("the intensity reminder follows today's Coachchalk minutes, and stops once intensity is tapped", () => {
     const r = buildReport({ ...base, series: {}, readinessLoggedToday: true, teachingMinToday: 120, load: [] });

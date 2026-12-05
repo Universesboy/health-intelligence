@@ -203,7 +203,8 @@ export function buildReport(ctx: Context, wakeClocks: string[] = []): Report {
   const todayRow = ctx.load.find((d) => d.date === today); // only today's row may be called "today"
   const todayLoad = todayRow ?? ctx.load[ctx.load.length - 1]; // the 7-day/4-week ratio may use the latest row
   // Today's teaching comes from work_daily (same as the hero); daily_load can lag behind a sync.
-  const teachingToday = ctx.teachingMinToday ?? todayRow?.coachingMinutes ?? 0;
+  // When the caller passes work_daily (null = no lessons), only that counts: the intensity scale is shown from it.
+  const teachingToday = ctx.teachingMinToday !== undefined ? (ctx.teachingMinToday ?? 0) : (todayRow?.coachingMinutes ?? 0);
   const intensityMissing = teachingToday > 0 && !(ctx.intensityLoggedToday ?? todayRow?.coachingLoad != null);
   let ratio: number | null = null;
   if (todayLoad?.acute7 != null && todayLoad.chronic28 != null && todayLoad.chronic28 > 0) {
@@ -329,9 +330,13 @@ export function buildReport(ctx: Context, wakeClocks: string[] = []): Report {
       const a = actionFor(f, ctx, wakeClocks, weightPerWeek); if (a) focus.push(a);
     }
   }
-  // "Everything is in your usual range" only when 2+ metrics were compared and none left its band.
-  const steady = comparedCount >= 2 && changes.every((c) => c.tone === "good" || (c.key === "weight_slope" && c.title === "体重基本稳定"));
-  const status = steady ? "各项指标都在你的平常范围内。" : comparedCount ? "有变化的指标见「洞察」页。" : "数据还不够和你的平常比较。";
+  // "Everything is in your usual range" only when 2+ metrics were compared and none left its band
+  // (in either direction: a "good" trend has left its band too).
+  const moved = changes.some((c) => c.key.startsWith("trend_") || c.key === "load_ratio"
+    || (c.key === "weight_slope" && c.title !== "体重基本稳定") || (c.key === "wake_regularity" && c.tone === "watch"));
+  const steady = comparedCount >= 2 && !moved;
+  const status = steady ? "各项指标都在你的平常范围内。" : moved ? "有变化的指标见「洞察」页。"
+    : comparedCount ? "目前只有 1 项指标的数据够和你的平常比较。" : "数据还不够和你的平常比较。";
   if (!focus.length) {
     // A normal day still gets one concrete thing, chosen from what the data can support.
     focus.push(ctx.readinessLoggedToday === false
