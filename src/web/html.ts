@@ -119,7 +119,6 @@ a{color:inherit}
 .focus-item.alert .dot{background:rgba(255,120,110,.2);color:#ff8a80}
 .focus-item strong{display:block;color:#fff;font-weight:600}
 .focus-item span{display:block;margin-top:2px;color:#b9c5bd;font-size:var(--text-sm)}
-.focus-empty{margin-top:18px;color:#b9c5bd;font-size:var(--text-sm)}
 
 /* Isometric status stack: three plates (sleep, load, body); colour = status, label beside it. */
 .stack{position:relative;display:grid;align-content:center;justify-items:center;min-height:240px}
@@ -364,6 +363,7 @@ for(const f of document.querySelectorAll("form[data-autosave]")){
         const r=await fetch(f.action,{method:"POST",body,headers:{accept:"application/json"},credentials:"same-origin",signal:ctrl.signal});
         if(!r.ok)throw new Error(String(r.status));
         savedAt=(await r.json()).savedAt;failed.delete(t.name);
+        for(const done of document.querySelectorAll('[data-done-by="'+t.name+'"]'))done.remove();
       }catch(err){
         if(ctrl.signal.aborted){stalled=true;say("网络较慢，不确定是否已保存，请点下面的「保存」",true);return;}
         failed.add(t.name);

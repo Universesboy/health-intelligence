@@ -82,7 +82,7 @@ export function coachchalkStatus(detail: string | null | undefined): string | un
 
 function findingItem(f: Finding, dark = false) {
   const a = (Object.hasOwn(AREA, f.area) ? AREA[f.area] : undefined) ?? AREA.data!;
-  if (dark) return `<li class="focus-item ${f.tone}"><span class="dot">${icon(f.tone === "alert" ? "alert" : a.icon, 16)}</span><div><strong>${esc(f.title)}</strong><span>${esc(f.detail)}</span></div></li>`;
+  if (dark) return `<li class="focus-item ${f.tone}"${f.key === "log_readiness" ? ' data-done-by="readiness"' : ""}><span class="dot">${icon(f.tone === "alert" ? "alert" : a.icon, 16)}</span><div><strong>${esc(f.title)}</strong><span>${esc(f.detail)}</span></div></li>`;
   const badge = f.tone === "good" ? '<span class="badge success">改善</span>' : f.tone === "watch" ? '<span class="badge warning">留意</span>'
     : f.tone === "alert" ? '<span class="badge danger">就医</span>' : '<span class="badge neutral">观察</span>';
   return `<li style="--accent:${a.color};--soft:${a.soft}"><span class="ico">${icon(a.icon, 17)}</span><div><strong>${esc(f.title)}</strong><span class="sub">${esc(f.detail)}</span></div>
@@ -90,15 +90,16 @@ function findingItem(f: Finding, dark = false) {
 }
 
 async function loadReport(db: D1Database, today: string, tz: string, profile: Profile | null, checkin: Record<string, unknown> | null) {
-  const [series, load, wake] = await Promise.all([
+  const [series, load, wake, work] = await Promise.all([
     getSeries(db, addDays(today, -89), SERIES_METRICS), getLoad(db, addDays(today, -40)), getWakeClocks(db, addDays(today, -27), tz),
+    one<{ teaching_min: number }>(db, "SELECT teaching_min FROM work_daily WHERE local_date = ?", today),
   ]);
   const report = buildReport({
     today, goal: goalOf(profile), series, load,
     redFlags: parseJsonArray(checkin?.red_flags).filter((f): f is string => typeof f === "string" && f in RED_FLAGS),
     pain: parseJsonArray(checkin?.pain_areas) as { area: string; severity: number | null }[],
     waterTargetMl: profile?.water_target_ml ?? null, targetWeightKg: profile?.target_weight_kg ?? null,
-    teachingMinToday: load.find((l) => l.date === today)?.coachingMinutes ?? null,
+    teachingMinToday: work?.teaching_min ?? null, // same source as the hero's "共 X 分钟教学"
     usualBedLocal: profile?.usual_bed_local ?? null,
     readinessLoggedToday: typeof checkin?.readiness === "number",
   }, wake);
@@ -224,8 +225,7 @@ export function registerPages(app: Hono<AppEnv>) {
   <div><p class="eyebrow">${esc(today)} · ${weekday(today)} · 目标：${GOAL_LABELS[goal]}</p>
   <h1 id="hero" style="margin-top:6px">${greet}，Colin</h1>
   <p class="lede">${work?.teaching_min ? `今天 Coachchalk 里有 ${work.lessons} 节课，共 ${work.teaching_min} 分钟教学。` : "今天 Coachchalk 里没有已完成的课。"}${report.focus.length ? " 今天要做的：" : ""}</p>
-  ${report.focus.length ? `<ul class="focus-list">${report.focus.map((f) => findingItem(f, true)).join("")}</ul>`
-    : `<p class="focus-empty">${icon("check", 14)} 今天没有需要特别留意的变化。数据越完整，提示越具体。</p>`}
+  <ul class="focus-list">${report.focus.map((f) => findingItem(f, true)).join("")}</ul>
   </div>
   <div class="stack" aria-label="状态总览"><div class="stack-scene" aria-hidden="true">${plates.map((p, i) => `<div class="plate p${i + 1}" style="--plate:${p.color}"></div>`).join("")}</div>
   <ul class="stack-legend">${[...plates].reverse().map((p) => `<li style="--plate:${p.color}"><i></i><span>${p.name}</span><b>${esc(p.value)}</b></li>`).join("")}</ul></div>

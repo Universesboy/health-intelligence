@@ -38,7 +38,7 @@ export interface Context {
   teachingMinToday?: number | null;
   /** Usual bedtime from the profile ("HH:MM"), for a concrete sleep action. */
   usualBedLocal?: string | null;
-  /** Whether today's recovery feeling (readiness) has been logged. */
+  /** Whether today's recovery feeling (readiness) has been logged. Unknown -> no prompt. */
   readinessLoggedToday?: boolean;
 }
 
@@ -154,9 +154,11 @@ export function buildReport(ctx: Context, wakeClocks: string[] = []): Report {
   const changes: Finding[] = []; const links: Finding[] = []; const quality: Finding[] = []; const focus: Finding[] = [];
 
   // ---------- Trends ----------
+  let compared = false; // at least one metric had enough data to compare with your usual range
   for (const [metric, spec] of Object.entries(DIRECTION)) {
     const c = compareRecent(s[metric], today);
     if (!c) continue;
+    compared = true;
     const delta = c.recent - c.baseline;
     if (Math.abs(delta) < Math.max(spec.minDelta, c.spread)) continue;
     const up = delta > 0;
@@ -196,7 +198,8 @@ export function buildReport(ctx: Context, wakeClocks: string[] = []): Report {
   }
 
   // ---------- Load (acute:chronic) ----------
-  const todayLoad = ctx.load.find((d) => d.date === today) ?? ctx.load[ctx.load.length - 1];
+  const todayRow = ctx.load.find((d) => d.date === today); // only today's row may be called "today"
+  const todayLoad = todayRow ?? ctx.load[ctx.load.length - 1]; // the 7-day/4-week ratio may use the latest row
   let ratio: number | null = null;
   if (todayLoad?.acute7 != null && todayLoad.chronic28 != null && todayLoad.chronic28 > 0) {
     ratio = todayLoad.acute7 / todayLoad.chronic28;
@@ -261,7 +264,7 @@ export function buildReport(ctx: Context, wakeClocks: string[] = []): Report {
       title: `iPhone 数据最后一次是 ${lastSteps}`,
       detail: "超过 2 天没有新的步数，Health Auto Export 自动化可能停了。打开 App 运行一次即可补齐最近 7 天。" });
   }
-  if (todayLoad && todayLoad.coachingMinutes > 0 && todayLoad.coachingLoad === null) {
+  if (todayRow && todayRow.coachingMinutes > 0 && todayRow.coachingLoad === null) {
     quality.push({ key: "intensity_missing", area: "load", tone: "neutral", confidence: "high",
       title: "今天的教学负荷缺少强度", detail: "教学时长已从 Coachchalk 自动获取，再点一下教学强度（1–10）就能计算负荷。" });
   }
@@ -306,15 +309,20 @@ export function buildReport(ctx: Context, wakeClocks: string[] = []): Report {
     focus.push({ key: "weigh_in", area: "body", tone: "neutral", confidence: "high",
       title: "明早起床、如厕后称一次体重", detail: "这周还没有称重。体重目标需要每周约 3 次称重才能看清趋势。" });
   }
+  const weightPerWeek = slope?.perWeek ?? null;
   for (const f of changes) if (focus.length < 3 && f.tone === "watch" && !focus.some((x) => x.area === f.area)) {
-    const a = actionFor(f, ctx, wakeClocks); if (a) focus.push(a);
+    const a = actionFor(f, ctx, wakeClocks, weightPerWeek); if (a) focus.push(a);
   }
-  if (!focus.length && todayLoad && todayLoad.coachingMinutes > 0 && todayLoad.coachingLoad === null) {
+  if (!focus.length && todayRow && todayRow.coachingMinutes > 0 && todayRow.coachingLoad === null) {
     focus.push({ key: "log_intensity", area: "load", tone: "neutral", confidence: "high",
-      title: "下课后点一下今天的教学强度", detail: `今天 Coachchalk 记了 ${fmt(todayLoad.coachingMinutes, 0)} 分钟教学，有了强度（1–10）才能算出负荷。` });
+      title: "下课后点一下今天的教学强度", detail: `今天 Coachchalk 记了 ${fmt(todayRow.coachingMinutes, 0)} 分钟教学，有了强度（1–10）才能算出负荷。` });
   }
-  for (const f of changes) if (focus.length < 3 && f.tone === "good" && !focus.some((x) => x.key === f.key)) {
-    const a = actionFor(f, ctx, wakeClocks); if (a) focus.push(a);
+  // "Keep going" items only on a day with nothing to watch: they would contradict a caution
+  // (e.g. "train hard" next to short sleep or pain).
+  if (!focus.some((x) => x.tone === "watch" || x.tone === "alert")) {
+    for (const f of changes) if (focus.length < 3 && f.tone === "good" && !focus.some((x) => x.key === f.key || x.area === f.area)) {
+      const a = actionFor(f, ctx, wakeClocks, weightPerWeek); if (a) focus.push(a);
+    }
   }
   if (!focus.length) {
     // A normal day still gets one concrete thing, chosen from what the data can support.
@@ -323,10 +331,11 @@ export function buildReport(ctx: Context, wakeClocks: string[] = []): Report {
           title: "点一下今天的恢复感受", detail: "每天一次，两周后就能和睡眠、教学量放在一起看关联。" }
       : teaching && teaching >= 120
         ? { key: "keep_hydrated", area: "recovery", tone: "good", confidence: "medium",
-            title: "课间补水，课后拉伸 10 分钟", detail: `今天已经有 ${fmt(teaching, 0)} 分钟教学，各项指标都在你的平常范围内。` }
-        : { key: "keep_rhythm", area: "sleep", tone: "good", confidence: "medium",
+            title: "课间补水，课后拉伸 10 分钟",
+            detail: `今天已经有 ${fmt(teaching, 0)} 分钟教学。` + (compared ? "各项指标都在你的平常范围内。" : "数据还不够和你的平常比较。") }
+        : { key: "keep_rhythm", area: "sleep", tone: compared ? "good" : "neutral", confidence: compared ? "medium" : "low",
             title: ctx.usualBedLocal ? `今晚 ${ctx.usualBedLocal} 按时上床` : "今晚按平常的时间上床",
-            detail: "各项指标都在你的平常范围内，保持现在的节奏。" });
+            detail: compared ? "各项指标都在你的平常范围内，保持现在的节奏。" : "数据还不够和你的平常比较；规律作息是最先能做好的一件事。" });
   }
   return { focus: focus.slice(0, 3), changes, links, quality, engineVersion: ENGINE_VERSION };
 }
@@ -341,14 +350,18 @@ function earlier(clock: string, minutes: number) {
 /** The usual (median) clock time of recent wake-ups, around midnight handled. */
 function medianClock(clocks: string[]): string | null {
   if (clocks.length < 5) return null;
-  const mins = clocks.map((c) => { const [h, m] = c.split(":").map(Number); return h! * 60 + m!; }).sort((a, b) => a - b);
-  const mid = mins[Math.floor(mins.length / 2)]!;
-  const rounded = Math.round(mid / 15) * 15 % 1440;
+  const mins = clocks.map((c) => { const [h, m] = c.split(":").map(Number); return h! * 60 + m!; });
+  // Same shift as clockSpreadMinutes: keep times on both sides of midnight together.
+  const shifted = mins.map((m) => (m < 12 * 60 ? m + 24 * 60 : m));
+  const range = (v: number[]) => Math.max(...v) - Math.min(...v);
+  const pick = (range(mins) > range(shifted) ? shifted : mins).sort((a, b) => a - b);
+  const mid = pick[Math.floor(pick.length / 2)]!;
+  const rounded = (Math.round(mid / 15) * 15) % 1440;
   return `${String(Math.floor(rounded / 60)).padStart(2, "0")}:${String(rounded % 60).padStart(2, "0")}`;
 }
 
 /** A trend or regularity finding turned into what to do today; the observation becomes the reason. */
-function actionFor(f: Finding, ctx: Context, wakeClocks: string[]): Finding | null {
+function actionFor(f: Finding, ctx: Context, wakeClocks: string[], weightPerWeek: number | null): Finding | null {
   const why = f.detail;
   const act = (title: string): Finding => ({ ...f, title, detail: why });
   switch (f.key) {
@@ -358,7 +371,7 @@ function actionFor(f: Finding, ctx: Context, wakeClocks: string[]): Finding | nu
     case "trend_steps":
       return f.tone === "watch" ? act("今天课间或课后步行 15 分钟") : act("保持现在的活动量");
     case "trend_readiness":
-      return f.tone === "watch" ? act("今天把自己陪打和示范的强度降一档") : act("恢复不错，今天可以安排一次高质量训练");
+      return f.tone === "watch" ? act("今天把自己陪打和示范的强度降一档") : act("安排一次高质量训练，最近恢复不错");
     case "trend_resting_heart_rate": case "trend_hrv_sdnn":
       return f.tone === "watch" ? act("今天不做高强度训练，留意是否在生病") : act("保持现在的作息和训练量");
     case "wake_regularity": {
@@ -366,11 +379,10 @@ function actionFor(f: Finding, ctx: Context, wakeClocks: string[]): Finding | nu
       return f.tone === "watch" ? act(usual ? `明早固定 ${usual} 起床，周末也一样` : "明早和平时同一时间起床，周末也一样") : null;
     }
     case "weight_slope": {
-      if (f.tone === "good") return act("体重在朝目标走，保持现在的饮食");
-      if (f.tone !== "watch" || ctx.targetWeightKg === null) return null;
-      const last = (ctx.series.body_mass ?? []).at(-1)?.value;
-      if (last === undefined) return null;
-      return act(ctx.targetWeightKg < last ? "这周晚饭主食减到半份，其他照常" : "这周每天加一份蛋白质加餐（奶、蛋或豆制品）");
+      if (f.tone === "good") return act("保持现在的饮食，体重在朝目标走");
+      // Moving away from the target: advice follows the direction weight is moving, not the gap.
+      if (f.tone !== "watch" || !weightPerWeek) return null;
+      return act(weightPerWeek > 0 ? "这周晚饭主食减到半份，其他照常" : "这周每天加一份蛋白质加餐（奶、蛋或豆制品）");
     }
     default:
       return null;
