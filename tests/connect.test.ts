@@ -56,7 +56,7 @@ describe("/connect wizard", () => {
   it("creates a token, retires unused ones, and the token can ingest", async () => {
     raw.prepare("INSERT INTO sources (id, kind, name, token_sha256, created_at) VALUES ('old', 'health_auto_export', 'old', 'x', '2026-01-01T00:00:00Z')").run();
     raw.prepare("INSERT INTO sources (id, kind, name, token_sha256, created_at, last_seen_at) VALUES ('used', 'health_auto_export', 'used', 'y', '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z')").run();
-    const res = await call("/connect/create", { method: "POST" });
+    const res = await call("/connect/create", { method: "POST", headers: { origin: "http://localhost" } });
     expect(res.headers.get("cache-control")).toBe("no-store");
     const html = await res.text();
     const token = /Bearer%20([0-9a-f]{64})/.exec(html)?.[1];

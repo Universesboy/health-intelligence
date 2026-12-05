@@ -1,4 +1,4 @@
-// Local preview with synthetic data (no Cloudflare account needed): npx tsx scripts/preview.ts
+// Local preview with synthetic data (no Cloudflare account needed): npm run preview  (add -- --empty for no data)
 import { createServer } from "node:http";
 import app from "../src/index";
 import { memoryD1 } from "../tests/helpers/d1";

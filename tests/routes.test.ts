@@ -15,7 +15,7 @@ const get = (path: string) => app.fetch(new Request(`http://localhost${path}`), 
 const post = (path: string, body: Record<string, string | string[]>) => {
   const form = new URLSearchParams();
   for (const [k, v] of Object.entries(body)) for (const x of Array.isArray(v) ? v : [v]) form.append(k, x);
-  return app.fetch(new Request(`http://localhost${path}`, { method: "POST", body: form, headers: { "content-type": "application/x-www-form-urlencoded" } }), env, ctx);
+  return app.fetch(new Request(`http://localhost${path}`, { method: "POST", body: form, headers: { "content-type": "application/x-www-form-urlencoded", origin: "http://localhost" } }), env, ctx);
 };
 
 beforeAll(async () => { seed(raw, today); await recomputeAll(d1, today, new Date().toISOString(), 90); });

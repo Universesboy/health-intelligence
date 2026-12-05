@@ -13,11 +13,12 @@
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "wrangler d1 migrations apply health --local",
-    "db:migrate:remote": "wrangler d1 migrations apply health --remote"
+    "db:migrate:remote": "wrangler d1 migrations apply health --remote",
+    "preview": "tsx --import ./scripts/cf-workers-hook.mjs scripts/preview.ts"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",
-    "hono": "4.12.34",
+    "hono": "4.13.16",
     "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
