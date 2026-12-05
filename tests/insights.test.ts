@@ -65,6 +65,81 @@ describe("report", () => {
   });
 });
 
+describe("daily actions", () => {
+  const base = { today, goal: "performance" as const, load: [], redFlags: [], pain: [], waterTargetMl: null, targetWeightKg: null };
+  const observational = /近 7 天|平常水平|高于|低于/;
+  it("there is always at least one thing to do, even with no data", () => {
+    const r = buildReport({ ...base, series: {}, readinessLoggedToday: false });
+    expect(r.focus.map((f) => f.key)).toEqual(["log_readiness"]);
+    const ok = buildReport({ ...base, series: {}, readinessLoggedToday: true, usualBedLocal: "23:00" });
+    expect(ok.focus[0]?.title).toBe("今晚 23:00 按时上床");
+  });
+  it("focus titles say what to do; the observation and numbers move to the reason", () => {
+    const r = buildReport({ ...base, usualBedLocal: "00:15", series: {
+      sleep_hours_self: daily(35, (i) => (i >= 28 ? 6.2 : 7.4)), steps: daily(35, (i) => (i >= 28 ? 6000 : 10000)), readiness: daily(35, (i) => (i >= 28 ? 2 : 4)) } });
+    expect(r.focus.length).toBe(3);
+    for (const f of r.focus) { expect(f.title).not.toMatch(observational); expect(f.detail.length).toBeGreaterThan(5); }
+    expect(r.focus.find((f) => f.key === "short_sleep")?.detail).toContain("23:45"); // 30 min before 00:15, across midnight
+    expect(r.focus.find((f) => f.key === "trend_steps")?.detail).toContain("10,000");
+  });
+  it("short sleep advice uses today's teaching minutes when Coachchalk has them", () => {
+    const sleep = daily(35, (i) => (i === 34 ? 5.4 : 7.5));
+    expect(buildReport({ ...base, teachingMinToday: 180, series: { sleep_hours_device: sleep } }).focus[0]?.title).toContain("今天的 180 分钟课");
+    expect(buildReport({ ...base, teachingMinToday: null, series: { sleep_hours_device: sleep } }).focus[0]?.title).toContain("今天有课的话");
+  });
+  it("without enough history the fallback does not claim you are in your usual range", () => {
+    const r = buildReport({ ...base, series: {}, readinessLoggedToday: true });
+    expect(r.focus[0]?.key).toBe("keep_rhythm");
+    expect(r.focus[0]?.detail).toContain("数据还不够");
+    expect(r.focus[0]?.tone).toBe("neutral");
+  });
+  it("no 'keep going' advice next to a caution", () => {
+    const r = buildReport({ ...base, series: {
+      sleep_hours_device: daily(35, (i) => (i === 34 ? 5.2 : 7.5)), steps: daily(35, (i) => (i >= 28 ? 12000 : 8000)) } });
+    expect(r.focus.some((f) => f.key === "short_sleep")).toBe(true);
+    expect(r.focus.every((f) => f.tone !== "good")).toBe(true);
+  });
+  it("the intensity reminder only uses today's teaching, not an older day", () => {
+    const y = addDays(today, -1);
+    const old = buildReport({ ...base, series: {}, readinessLoggedToday: true, load: [{ date: y, acute7: null, chronic28: null, coachingMinutes: 90, coachingLoad: null }] });
+    expect(old.focus.some((f) => f.key === "log_intensity")).toBe(false);
+    const now = buildReport({ ...base, series: {}, readinessLoggedToday: true, load: [{ date: today, acute7: null, chronic28: null, coachingMinutes: 90, coachingLoad: null }] });
+    expect(now.focus[0]?.key).toBe("log_intensity");
+  });
+  it("says 'all in your usual range' only when 2+ metrics were compared and none moved", () => {
+    const flat = { sleep_hours_device: daily(35, () => 7.5), steps: daily(35, () => 9000) };
+    expect(buildReport({ ...base, series: flat, readinessLoggedToday: true }).focus[0]?.detail).toContain("各项指标都在你的平常范围内");
+    const one = buildReport({ ...base, series: { coaching_minutes: daily(35, (i) => (i >= 28 ? 240 : 120)) }, readinessLoggedToday: true });
+    expect(one.focus[0]?.detail).not.toContain("各项指标都在");
+    expect(one.focus[0]?.tone).toBe("neutral");
+    const single = buildReport({ ...base, series: { sleep_hours_device: daily(35, () => 7.5) }, readinessLoggedToday: true });
+    expect(single.focus[0]?.detail).toContain("只有 1 项");
+    const better = buildReport({ ...base, series: { sleep_hours_device: daily(35, (i) => (i >= 28 ? 8.6 : 7.2)), steps: daily(35, () => 9000) }, readinessLoggedToday: true });
+    expect(better.focus.map((f) => f.detail).join()).not.toContain("各项指标都在");
+  });
+  it("the intensity reminder follows today's Coachchalk minutes, and stops once intensity is tapped", () => {
+    const r = buildReport({ ...base, series: {}, readinessLoggedToday: true, teachingMinToday: 120, load: [] });
+    expect(r.focus[0]?.key).toBe("log_intensity");
+    expect(r.focus[0]?.detail).toContain("120");
+    const done = buildReport({ ...base, series: {}, readinessLoggedToday: true, teachingMinToday: 120, intensityLoggedToday: true, load: [] });
+    expect(done.focus.some((f) => f.key === "log_intensity")).toBe(false);
+  });
+  it("an unaddressed watch trend also blocks 'keep going' advice", () => {
+    const r = buildReport({ ...base, goal: "weight", targetWeightKg: 68, series: {
+      body_mass: daily(28, (i) => (i < 20 ? 70 + i * 0.05 : null)), readiness: daily(35, (i) => (i >= 28 ? 4.5 : 3)) } });
+    expect(r.focus.some((f) => f.key === "weigh_in")).toBe(true);
+    expect(r.focus.every((f) => f.tone !== "good")).toBe(true);
+  });
+  it("weight advice follows the direction of the target", () => {
+    const rising = daily(28, (i) => 70 + i * 0.05); // moving away from a lower target
+    const down = buildReport({ ...base, goal: "weight", targetWeightKg: 68, series: { body_mass: rising } });
+    expect(down.focus.find((f) => f.key === "weight_slope")?.title).toContain("主食");
+    const falling = daily(28, (i) => 70 - i * 0.05); // moving away from a higher target
+    const up = buildReport({ ...base, goal: "weight", targetWeightKg: 74, series: { body_mass: falling } });
+    expect(up.focus.find((f) => f.key === "weight_slope")?.title).toContain("蛋白质");
+  });
+});
+
 describe("completeness", () => {
   const empty: Coverage = { days: 28, weighIns: 0, weighInSpanDays: 0, sleepNights: 0, deviceSleepNights: 0, wakeTimes: 0, stepsDays: 0,
     teachingDays: 0, teachingDaysWithIntensity: 0, workouts: 0, workoutsWithRpe: 0, subjectiveDays: 0, hrvDays: 0, restingHrDays: 0,

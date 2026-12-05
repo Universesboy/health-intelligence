@@ -80,9 +80,12 @@ export function coachchalkStatus(detail: string | null | undefined): string | un
   try { const v = JSON.parse(detail) as { coachchalk?: unknown }; return typeof v.coachchalk === "string" ? v.coachchalk : undefined; } catch { return undefined; }
 }
 
+/** Focus items that disappear once the matching check-in field is saved (see SHELL_JS autosave). */
+const DONE_BY: Record<string, string> = { log_readiness: "readiness", log_intensity: "coaching_intensity" };
+
 function findingItem(f: Finding, dark = false) {
   const a = (Object.hasOwn(AREA, f.area) ? AREA[f.area] : undefined) ?? AREA.data!;
-  if (dark) return `<li class="focus-item ${f.tone}"><span class="dot">${icon(f.tone === "alert" ? "alert" : a.icon, 16)}</span><div><strong>${esc(f.title)}</strong><span>${esc(f.detail)}</span></div></li>`;
+  if (dark) return `<li class="focus-item ${f.tone}"${Object.hasOwn(DONE_BY, f.key) ? ` data-done-by="${DONE_BY[f.key]}"` : ""}><span class="dot">${icon(f.tone === "alert" ? "alert" : a.icon, 16)}</span><div><strong>${esc(f.title)}</strong><span>${esc(f.detail)}</span></div></li>`;
   const badge = f.tone === "good" ? '<span class="badge success">改善</span>' : f.tone === "watch" ? '<span class="badge warning">留意</span>'
     : f.tone === "alert" ? '<span class="badge danger">就医</span>' : '<span class="badge neutral">观察</span>';
   return `<li style="--accent:${a.color};--soft:${a.soft}"><span class="ico">${icon(a.icon, 17)}</span><div><strong>${esc(f.title)}</strong><span class="sub">${esc(f.detail)}</span></div>
@@ -90,16 +93,21 @@ function findingItem(f: Finding, dark = false) {
 }
 
 async function loadReport(db: D1Database, today: string, tz: string, profile: Profile | null, checkin: Record<string, unknown> | null) {
-  const [series, load, wake] = await Promise.all([
+  const [series, load, wake, work] = await Promise.all([
     getSeries(db, addDays(today, -89), SERIES_METRICS), getLoad(db, addDays(today, -40)), getWakeClocks(db, addDays(today, -27), tz),
+    one<{ teaching_min: number; lessons: number }>(db, "SELECT teaching_min, lessons FROM work_daily WHERE local_date = ?", today),
   ]);
   const report = buildReport({
     today, goal: goalOf(profile), series, load,
     redFlags: parseJsonArray(checkin?.red_flags).filter((f): f is string => typeof f === "string" && f in RED_FLAGS),
     pain: parseJsonArray(checkin?.pain_areas) as { area: string; severity: number | null }[],
     waterTargetMl: profile?.water_target_ml ?? null, targetWeightKg: profile?.target_weight_kg ?? null,
+    teachingMinToday: work?.teaching_min ?? null, // same source as the hero's "共 X 分钟教学"
+    usualBedLocal: profile?.usual_bed_local ?? null,
+    readinessLoggedToday: typeof checkin?.readiness === "number",
+    intensityLoggedToday: typeof checkin?.coaching_intensity === "number",
   }, wake);
-  return { series, load, report };
+  return { series, load, report, work };
 }
 
 /** Save at most one snapshot per day, and only when the analysis changed. */
@@ -156,9 +164,8 @@ export function registerPages(app: Hono<AppEnv>) {
       one<{ coaching_intensity: number }>(db, "SELECT coaching_intensity FROM daily_checkins WHERE coaching_intensity IS NOT NULL AND local_date < ? ORDER BY local_date DESC LIMIT 1", today),
     ]);
     const goal = goalOf(profile);
-    const [{ series, load, report }, coverage, work, baselines, hae] = await Promise.all([
+    const [{ series, load, report, work }, coverage, baselines, hae] = await Promise.all([
       loadReport(db, today, tz, profile, checkin), getCoverage(db, today, profile),
-      one<{ teaching_min: number; lessons: number }>(db, "SELECT teaching_min, lessons FROM work_daily WHERE local_date = ?", today),
       all<{ metric: string; median: number | null; mad: number | null; n: number }>(db, "SELECT metric, median, mad, n FROM baselines WHERE as_of_date = ? AND window_days = 28", today),
       haeState(db),
     ]);
@@ -220,9 +227,8 @@ export function registerPages(app: Hono<AppEnv>) {
 <section class="board-wrap" aria-labelledby="hero"><div class="board">
   <div><p class="eyebrow">${esc(today)} · ${weekday(today)} · 目标：${GOAL_LABELS[goal]}</p>
   <h1 id="hero" style="margin-top:6px">${greet}，Colin</h1>
-  <p class="lede">${work?.teaching_min ? `今天 Coachchalk 里有 ${work.lessons} 节课，共 ${work.teaching_min} 分钟教学。` : "今天 Coachchalk 里没有已完成的课。"}${report.focus.length ? " 今天最值得关注的是：" : ""}</p>
-  ${report.focus.length ? `<ul class="focus-list">${report.focus.map((f) => findingItem(f, true)).join("")}</ul>`
-    : `<p class="focus-empty">${icon("check", 14)} 今天没有需要特别留意的变化。数据越完整，提示越具体。</p>`}
+  <p class="lede">${work?.teaching_min ? `今天 Coachchalk 里有 ${work.lessons} 节课，共 ${work.teaching_min} 分钟教学。` : "今天 Coachchalk 里没有已完成的课。"}${report.focus.length ? '<span class="focus-lede"> 今天要做的：</span>' : ""}</p>
+  <ul class="focus-list">${report.focus.map((f) => findingItem(f, true)).join("")}</ul>
   </div>
   <div class="stack" aria-label="状态总览"><div class="stack-scene" aria-hidden="true">${plates.map((p, i) => `<div class="plate p${i + 1}" style="--plate:${p.color}"></div>`).join("")}</div>
   <ul class="stack-legend">${[...plates].reverse().map((p) => `<li style="--plate:${p.color}"><i></i><span>${p.name}</span><b>${esc(p.value)}</b></li>`).join("")}</ul></div>
@@ -545,7 +551,7 @@ ${(series.resting_heart_rate?.length || series.hrv_sdnn?.length) ? card("heart",
       `<section class="card"><div class="card-head"><div><h2>${title}</h2><p>${sub}</p></div></div>${items.length ? `<ul class="list">${items.map((f) => findingItem(f)).join("")}</ul>` : `<p class="empty">${emptyText}</p>`}</section>`;
     return c.html(page("洞察", `
 <div class="notice info">${icon("info", 18)}<div><strong>怎么得出的</strong><br><span class="small">所有数字由确定性规则计算：和你自己 28 天的中位数比较、线性趋势、秩相关。数据不足时直接说明，不做结论；相关不代表因果。不是医疗诊断。</span></div></div>
-${block("今天最值得关注", "最多 3 条", report.focus, "今天没有需要特别留意的事情。")}
+${block("今天要做的事", "最多 3 条，每条附原因和依据的数字", report.focus, "今天没有需要特别留意的事情。")}
 <div class="grid two">
 ${block("最近的变化", "近 7 天 vs 之前 4 周", report.changes, "变化不明显，或数据还不够（需要近 7 天至少 4 天、之前至少 14 天）。")}
 ${block("可能的关联", "近 60 天，至少 21 天配对数据", report.links, "配对数据不足 21 天，暂不分析关联。")}

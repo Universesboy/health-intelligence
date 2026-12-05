@@ -119,7 +119,6 @@ a{color:inherit}
 .focus-item.alert .dot{background:rgba(255,120,110,.2);color:#ff8a80}
 .focus-item strong{display:block;color:#fff;font-weight:600}
 .focus-item span{display:block;margin-top:2px;color:#b9c5bd;font-size:var(--text-sm)}
-.focus-empty{margin-top:18px;color:#b9c5bd;font-size:var(--text-sm)}
 
 /* Isometric status stack: three plates (sleep, load, body); colour = status, label beside it. */
 .stack{position:relative;display:grid;align-content:center;justify-items:center;min-height:240px}
@@ -343,6 +342,17 @@ details.trouble ol{margin:10px 0 0;padding-left:20px;display:grid;gap:6px}detail
  * - The bottom nav steps aside while the on-screen keyboard is up (DESIGN.md › Phone stability).
  */
 export const SHELL_JS = String.raw`(()=>{
+  // The last item of the day's list was just done: ask the server for what comes next
+  // (e.g. intensity logged -> readiness), instead of guessing on the client.
+  const refreshFocus=async(list)=>{
+    const lede=document.querySelector(".focus-lede");
+    try{
+      const r=await fetch(location.pathname,{credentials:"same-origin"});if(!r.ok)throw 0;
+      const fresh=new DOMParser().parseFromString(await r.text(),"text/html").querySelector(".focus-list");
+      if(fresh&&fresh.children.length){list.innerHTML=fresh.innerHTML;return;}
+    }catch{}
+    list.hidden=true;if(lede)lede.hidden=true;
+  };
 for(const f of document.querySelectorAll("form[data-autosave]")){
   const out=f.querySelector("[data-save-state]");
   let queue=Promise.resolve();let latest=0;let stalled=false;const failed=new Set();
@@ -364,6 +374,7 @@ for(const f of document.querySelectorAll("form[data-autosave]")){
         const r=await fetch(f.action,{method:"POST",body,headers:{accept:"application/json"},credentials:"same-origin",signal:ctrl.signal});
         if(!r.ok)throw new Error(String(r.status));
         savedAt=(await r.json()).savedAt;failed.delete(t.name);
+        for(const done of document.querySelectorAll('[data-done-by="'+t.name+'"]')){const list=done.parentElement;done.remove();if(list&&!list.children.length)refreshFocus(list);}
       }catch(err){
         if(ctrl.signal.aborted){stalled=true;say("网络较慢，不确定是否已保存，请点下面的「保存」",true);return;}
         failed.add(t.name);
