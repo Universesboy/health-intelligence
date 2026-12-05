@@ -1,0 +1,77 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import app from "../src/index";
+import { memoryD1 } from "./helpers/d1";
+import { seed } from "./helpers/seed";
+import { recomputeAll } from "../src/jobs/derived";
+import { localDate, localStamp } from "../src/lib/time";
+import { baselineTone } from "../src/lib/insights";
+import type { Env } from "../src/env";
+
+const tz = "America/Vancouver";
+const today = localDate(new Date(), tz);
+const { raw, d1 } = memoryD1();
+const env = { DB: d1, LOCAL_TIME_ZONE: tz, AUTH_MODE: "dev-insecure", RAW_ENCRYPTION_KEY: "0".repeat(64) } as unknown as Env;
+const ctx = { waitUntil: (p: Promise<unknown>) => { void p; }, passThroughOnException() {} } as unknown as ExecutionContext;
+const get = async (path: string) => (await app.fetch(new Request(`http://localhost${path}`), env, ctx)).text();
+const post = (path: string, body: Record<string, string>, headers: Record<string, string> = {}) => app.fetch(new Request(`http://localhost${path}`, {
+  method: "POST", body: new URLSearchParams(body), headers: { "content-type": "application/x-www-form-urlencoded", origin: "http://localhost", ...headers },
+}), env, ctx);
+
+beforeAll(async () => {
+  seed(raw, today);
+  raw.prepare("INSERT INTO ingest_batches (id, source_id, received_at, payload_sha256, bytes, r2_key, status) VALUES ('ux-b1', 'quick', '2026-07-01T03:30:00.000Z', 'x', 10, 'k', 'processed')").run();
+  await recomputeAll(d1, today, new Date().toISOString(), 90);
+});
+
+describe("check-in saves on tap", () => {
+  it("a one-field save answers with the local time it was saved", async () => {
+    const res = await post("/checkin/quick", { local_date: today, readiness: "4" }, { accept: "application/json" });
+    expect(res.status).toBe(200);
+    const body = await res.json() as { ok: boolean; savedAt: string };
+    expect(body.ok).toBe(true);
+    expect(body.savedAt).toMatch(/^\d{2}:\d{2}$/);
+    expect(raw.prepare("SELECT readiness FROM daily_checkins WHERE local_date = ?").get(today)).toEqual({ readiness: 4 });
+  });
+  it("without JavaScript the form still redirects and the page says it saved", async () => {
+    const res = await post("/checkin/quick", { local_date: today, sleep_quality: "3" });
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("/?saved=1");
+    expect(await get("/?saved=1")).toContain("已保存");
+  });
+  it("never redirects to another site", async () => {
+    for (const back of ["//evil.example/x", "/\\evil.example", "https://evil.example"]) {
+      const res = await post("/checkin/quick", { local_date: today, readiness: "3", back });
+      expect(res.headers.get("location")).toBe("/?saved=1");
+    }
+    expect((await post("/checkin/quick", { local_date: today, readiness: "3", back: "/trends" })).headers.get("location")).toBe("/trends");
+  });
+  it("the Today page marks the one-tap choices for autosave", async () => {
+    const html = await get("/");
+    expect(html).toContain("data-autosave");
+    expect(html).toContain('<fieldset class="scale" data-autosave-field><legend>恢复感受');
+  });
+});
+
+describe("times are local, never UTC", () => {
+  it("formats in the configured zone", () => {
+    expect(localStamp("2026-07-01T03:30:00.000Z", tz, new Date("2026-08-01T00:00:00Z"))).toBe("06-30 20:30");
+    expect(localStamp(null, tz)).toBe("—");
+  });
+  for (const path of ["/", "/data", "/sources", "/import"]) {
+    it(`${path} shows no UTC`, async () => { expect(await get(path)).not.toMatch(/UTC/); });
+  }
+});
+
+describe("baseline colours follow what is good for you", () => {
+  it("more sleep is good, a higher resting heart rate is a watch, teaching minutes have no direction", () => {
+    expect(baselineTone("sleep_hours_self", 0.8)).toBe("good");
+    expect(baselineTone("steps", -2000)).toBe("watch");
+    expect(baselineTone("resting_heart_rate", 4)).toBe("watch");
+    expect(baselineTone("coaching_minutes", -60)).toBe("neutral");
+  });
+  it("weight follows the target when there is one", () => {
+    expect(baselineTone("body_mass", -0.8, -3)).toBe("good");
+    expect(baselineTone("body_mass", 0.8, -3)).toBe("watch");
+    expect(baselineTone("body_mass", 0.8, null)).toBe("neutral");
+  });
+});
