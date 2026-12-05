@@ -87,6 +87,25 @@ describe("daily actions", () => {
     expect(buildReport({ ...base, teachingMinToday: 180, series: { sleep_hours_device: sleep } }).focus[0]?.title).toContain("今天的 180 分钟课");
     expect(buildReport({ ...base, teachingMinToday: null, series: { sleep_hours_device: sleep } }).focus[0]?.title).toContain("今天有课的话");
   });
+  it("without enough history the fallback does not claim you are in your usual range", () => {
+    const r = buildReport({ ...base, series: {}, readinessLoggedToday: true });
+    expect(r.focus[0]?.key).toBe("keep_rhythm");
+    expect(r.focus[0]?.detail).toContain("数据还不够");
+    expect(r.focus[0]?.tone).toBe("neutral");
+  });
+  it("no 'keep going' advice next to a caution", () => {
+    const r = buildReport({ ...base, series: {
+      sleep_hours_device: daily(35, (i) => (i === 34 ? 5.2 : 7.5)), steps: daily(35, (i) => (i >= 28 ? 12000 : 8000)) } });
+    expect(r.focus.some((f) => f.key === "short_sleep")).toBe(true);
+    expect(r.focus.every((f) => f.tone !== "good")).toBe(true);
+  });
+  it("the intensity reminder only uses today's teaching, not an older day", () => {
+    const y = addDays(today, -1);
+    const old = buildReport({ ...base, series: {}, readinessLoggedToday: true, load: [{ date: y, acute7: null, chronic28: null, coachingMinutes: 90, coachingLoad: null }] });
+    expect(old.focus.some((f) => f.key === "log_intensity")).toBe(false);
+    const now = buildReport({ ...base, series: {}, readinessLoggedToday: true, load: [{ date: today, acute7: null, chronic28: null, coachingMinutes: 90, coachingLoad: null }] });
+    expect(now.focus[0]?.key).toBe("log_intensity");
+  });
   it("weight advice follows the direction of the target", () => {
     const rising = daily(28, (i) => 70 + i * 0.05); // moving away from a lower target
     const down = buildReport({ ...base, goal: "weight", targetWeightKg: 68, series: { body_mass: rising } });
