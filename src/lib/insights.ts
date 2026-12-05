@@ -9,7 +9,8 @@ export const ENGINE_VERSION = 1;
 
 export type Point = { date: string; value: number };
 export type Series = Record<string, Point[]>;
-export type Tone = "good" | "watch" | "neutral" | "alert";
+export const TONES = ["good", "watch", "neutral", "alert"] as const;
+export type Tone = (typeof TONES)[number];
 export type Confidence = "high" | "medium" | "low";
 
 export interface Finding {

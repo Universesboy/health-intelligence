@@ -10,15 +10,17 @@ export function memoryD1(dir = "migrations") {
     let params: unknown[] = [];
     const stmt = {
       bind: (...values: unknown[]) => { params = values.map((v) => (v === undefined ? null : v)); return stmt; },
-      run: async () => { db.prepare(sql).run(...(params as never[])); return { success: true }; },
+      runSync: () => { db.prepare(sql).run(...(params as never[])); },
+      run: async () => { stmt.runSync(); return { success: true }; },
       all: async <T>() => ({ results: db.prepare(sql).all(...(params as never[])) as T[] }),
       first: async <T>() => (db.prepare(sql).get(...(params as never[])) ?? null) as T | null,
     };
     return stmt;
   };
-  const batch = async (statements: { run: () => Promise<unknown> }[]) => {
+  // Like D1, a batch runs as one transaction with nothing else interleaved (no await inside).
+  const batch = async (statements: { runSync: () => void }[]) => {
     db.exec("BEGIN");
-    try { for (const s of statements) await s.run(); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
+    try { for (const s of statements) s.runSync(); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
     return [];
   };
   return { raw: db, d1: { prepare, batch } as unknown as D1Database };

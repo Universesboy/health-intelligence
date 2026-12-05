@@ -1,6 +1,8 @@
 import { Hono } from "hono";
+import { secureHeaders } from "hono/secure-headers";
 import type { Env, IngestMessage } from "./env";
 import { requireAccess, requireSourceToken, type AppEnv } from "./lib/auth";
+import { sameOriginWrites } from "./lib/csrf";
 import { newToken, sha256Hex } from "./lib/crypto";
 import { localDate } from "./lib/time";
 import { acceptPayload, MAX_PAYLOAD_BYTES, processBatch } from "./ingest/process";
@@ -15,6 +17,10 @@ export { RED_FLAGS } from "./web/pages";
 export { TimePilotRecoveryFeed } from "./feed";
 
 const app = new Hono<AppEnv>();
+
+// Security headers on every response (no framing by other sites, no MIME sniffing, no referrer leaks).
+// Referer only to our own pages (the CSRF fallback uses it).
+app.use("*", secureHeaders({ referrerPolicy: "same-origin" }));
 
 app.get("/healthz", (c) => c.text("ok"));
 
@@ -33,6 +39,9 @@ app.post("/ingest/hae", requireSourceToken, async (c) => {
 });
 
 // ---------- Everything else requires Cloudflare Access ----------
+// The Access cookie is SameSite=None by default, so the browser also sends it with a form another
+// site submits. Reject cross-site form posts before anything writes (Origin / Sec-Fetch-Site check).
+app.use("*", sameOriginWrites);
 app.use("*", requireAccess);
 
 async function getAll<T>(db: D1Database, sql: string, ...params: unknown[]) {

@@ -7,7 +7,7 @@ import { sha256Hex } from "../lib/crypto";
 import { BASELINE_MIN_DAYS } from "../lib/stats";
 import { recomputeAll } from "../jobs/derived";
 import { analyses, GOAL_LABELS, isGoal, nextSteps, notNeeded, readinessScore, type Analysis, type Goal } from "../lib/completeness";
-import { buildReport, CONFIDENCE_LABEL, ENGINE_VERSION, type Finding, type Report } from "../lib/insights";
+import { buildReport, CONFIDENCE_LABEL, ENGINE_VERSION, TONES, type Finding, type Report } from "../lib/insights";
 import { parseHealthSentence, PROPOSAL_LABELS, type Proposal } from "../lib/nl-parse";
 import { all, CHECKIN_FIELDS, getCoverage, getLoad, getProfile, getSeries, getWakeClocks, goalOf, lastPoint, mergeCheckin, one,
   quickObservation, quickSourceId, QUICK_METRICS, type Profile } from "./data";
@@ -53,12 +53,34 @@ function numIn(value: unknown, min: number, max: number): number | null {
   return Number.isFinite(n) && n >= min && n <= max ? n : null;
 }
 function clock(value: unknown): string | null {
-  return typeof value === "string" && /^\d{2}:\d{2}$/.test(value) ? value : null;
+  return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : null;
 }
 const list = (v: unknown) => (Array.isArray(v) ? v : v === undefined ? [] : [v]).filter((x): x is string => typeof x === "string");
 
+/** A saved analysis; a row that no longer parses is skipped instead of breaking the page. */
+export function parseSnapshot(payload: string): { focus: Finding[]; changes: Finding[] } | null {
+  try {
+    const p = JSON.parse(payload) as { focus?: unknown; changes?: unknown };
+    if (!Array.isArray(p.focus) || !Array.isArray(p.changes)) return null;
+    const ok = (f: unknown): f is Finding => {
+      if (typeof f !== "object" || f === null) return false;
+      const x = f as Finding;
+      // Unknown areas are fine (findingItem shows them with the data icon); tone and confidence must be known.
+      return typeof x.title === "string" && typeof x.detail === "string" && (typeof x.area === "string" || x.area === undefined)
+        && Object.hasOwn(CONFIDENCE_LABEL, x.confidence) && (TONES as readonly string[]).includes(x.tone);
+    };
+    return { focus: p.focus.filter(ok), changes: p.changes.filter(ok) };
+  } catch { return null; }
+}
+
+/** Coachchalk status from the last hourly run. A failed run stores only an error name, not JSON. */
+export function coachchalkStatus(detail: string | null | undefined): string | undefined {
+  if (!detail) return undefined;
+  try { const v = JSON.parse(detail) as { coachchalk?: unknown }; return typeof v.coachchalk === "string" ? v.coachchalk : undefined; } catch { return undefined; }
+}
+
 function findingItem(f: Finding, dark = false) {
-  const a = AREA[f.area] ?? AREA.data!;
+  const a = (Object.hasOwn(AREA, f.area) ? AREA[f.area] : undefined) ?? AREA.data!;
   if (dark) return `<li class="focus-item ${f.tone}"><span class="dot">${icon(f.tone === "alert" ? "alert" : a.icon, 16)}</span><div><strong>${esc(f.title)}</strong><span>${esc(f.detail)}</span></div></li>`;
   const badge = f.tone === "good" ? '<span class="badge success">改善</span>' : f.tone === "watch" ? '<span class="badge warning">留意</span>'
     : f.tone === "alert" ? '<span class="badge danger">就医</span>' : '<span class="badge neutral">观察</span>';
@@ -508,7 +530,7 @@ ${block("可能的关联", "近 60 天，至少 21 天配对数据", report.link
 </div>
 ${block("数据质量", "缺失、异常、来源不一致", report.quality, "没有发现数据问题。")}
 <section class="card"><div class="card-head"><div><h2>分析历史</h2><p>只在结论发生变化的日子保存一份，不会每天重复生成报告</p></div></div>
-${history.length ? history.map((h) => { const p = JSON.parse(h.payload) as { focus: Finding[]; changes: Finding[] };
+${history.length ? history.map((h) => { const p = parseSnapshot(h.payload); if (!p) return "";
   return `<details class="more" style="margin-top:0"><summary>${esc(h.local_date)} · ${p.focus.length} 条重点 · ${p.changes.length} 条变化</summary><ul class="list">${[...p.focus, ...p.changes].map((f) => findingItem(f)).join("")}</ul></details>`; }).join("")
   : '<p class="empty">还没有历史记录。</p>'}</section>`, { path: "/insights", subtitle: "Health Intelligence" }));
   });
@@ -528,7 +550,7 @@ ${history.length ? history.map((h) => { const p = JSON.parse(h.payload) as { foc
     const list28 = analyses(coverage, goal); const score = readinessScore(list28); const skip = notNeeded(list28);
     const hae = sources.filter((s) => s.kind === "health_auto_export" && !s.revoked_at);
     const haeLast = hae.map((s) => s.last_seen_at).filter(Boolean).sort().at(-1) ?? null;
-    const job = jobs[0]; const coach = job?.detail ? (JSON.parse(job.detail) as { coachchalk?: string }).coachchalk : undefined;
+    const job = jobs[0]; const coach = coachchalkStatus(job?.detail);
     const ago = (iso: string | null) => { if (!iso) return "从未"; const h = (Date.now() - Date.parse(iso)) / 3_600_000; return h < 1 ? "1 小时内" : h < 48 ? `${Math.round(h)} 小时前` : `${Math.round(h / 24)} 天前`; };
     type Src = { name: string; ic: IconName; status: "live" | "available" | "stale" | "setup" | "device" | "planned" | "na"; detail: string };
     const catalog: Src[] = [
