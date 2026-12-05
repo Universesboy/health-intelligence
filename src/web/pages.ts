@@ -7,7 +7,7 @@ import { sha256Hex } from "../lib/crypto";
 import { BASELINE_MIN_DAYS } from "../lib/stats";
 import { recomputeAll } from "../jobs/derived";
 import { analyses, GOAL_LABELS, isGoal, nextSteps, notNeeded, readinessScore, type Analysis, type Goal } from "../lib/completeness";
-import { buildReport, CONFIDENCE_LABEL, ENGINE_VERSION, type Finding, type Report } from "../lib/insights";
+import { buildReport, CONFIDENCE_LABEL, ENGINE_VERSION, TONES, type Finding, type Report } from "../lib/insights";
 import { parseHealthSentence, PROPOSAL_LABELS, type Proposal } from "../lib/nl-parse";
 import { all, CHECKIN_FIELDS, getCoverage, getLoad, getProfile, getSeries, getWakeClocks, goalOf, lastPoint, mergeCheckin, one,
   quickObservation, quickSourceId, QUICK_METRICS, type Profile } from "./data";
@@ -65,8 +65,9 @@ export function parseSnapshot(payload: string): { focus: Finding[]; changes: Fin
     const ok = (f: unknown): f is Finding => {
       if (typeof f !== "object" || f === null) return false;
       const x = f as Finding;
-      return typeof x.title === "string" && typeof x.detail === "string" && Object.hasOwn(AREA, x.area)
-        && Object.hasOwn(CONFIDENCE_LABEL, x.confidence) && ["good", "watch", "neutral", "alert"].includes(x.tone);
+      // Unknown areas are fine (findingItem shows them with the data icon); tone and confidence must be known.
+      return typeof x.title === "string" && typeof x.detail === "string" && (typeof x.area === "string" || x.area === undefined)
+        && Object.hasOwn(CONFIDENCE_LABEL, x.confidence) && (TONES as readonly string[]).includes(x.tone);
     };
     return { focus: p.focus.filter(ok), changes: p.changes.filter(ok) };
   } catch { return null; }
@@ -79,7 +80,7 @@ export function coachchalkStatus(detail: string | null | undefined): string | un
 }
 
 function findingItem(f: Finding, dark = false) {
-  const a = AREA[f.area] ?? AREA.data!;
+  const a = (Object.hasOwn(AREA, f.area) ? AREA[f.area] : undefined) ?? AREA.data!;
   if (dark) return `<li class="focus-item ${f.tone}"><span class="dot">${icon(f.tone === "alert" ? "alert" : a.icon, 16)}</span><div><strong>${esc(f.title)}</strong><span>${esc(f.detail)}</span></div></li>`;
   const badge = f.tone === "good" ? '<span class="badge success">改善</span>' : f.tone === "watch" ? '<span class="badge warning">留意</span>'
     : f.tone === "alert" ? '<span class="badge danger">就医</span>' : '<span class="badge neutral">观察</span>';

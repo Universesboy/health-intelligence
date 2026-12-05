@@ -83,8 +83,9 @@ export async function recomputeDailyMetrics(db: D1Database, today: string, now: 
        SELECT local_date, 'work_total_minutes', total_min, 'min', 1, ? FROM work_daily
        WHERE local_date >= ? AND total_min > 0`,
     ).bind(now, from),
-    // Self-reported sleep: clock times win over a stated duration. Same rule as hoursBetweenClock:
-    // "H:MM" or "HH:MM" with hour < 24 and minute < 60; an invalid or equal pair gives no value.
+    // Self-reported sleep: clock times win over a stated duration. Clocks follow hoursBetweenClock
+    // ("H:MM" or "HH:MM", hour < 24, minute < 60; an invalid or equal pair gives no value), and as
+    // before only 0–16 h is kept.
     db.prepare(
       `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
        SELECT local_date, 'sleep_hours_self', h, 'h', 1, ? FROM (

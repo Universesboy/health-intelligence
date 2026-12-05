@@ -64,8 +64,9 @@ describe("derived layer", () => {
     expect(parseSnapshot('{"focus":1}')).toBeNull();
     expect(parseSnapshot('{"focus":[],"changes":[]}')).toEqual({ focus: [], changes: [] });
     const good = { key: "k", tone: "good", title: "ok", detail: "d", confidence: "high", area: "sleep" };
-    const odd = { ...good, area: "constructor" };
-    expect(parseSnapshot(JSON.stringify({ focus: [null, good, odd, { title: "no detail" }], changes: [3] }))).toEqual({ focus: [good], changes: [] });
+    const newArea = { ...good, area: "mental" };
+    const odd = { ...good, tone: "constructor" };
+    expect(parseSnapshot(JSON.stringify({ focus: [null, good, newArea, odd, { title: "no detail" }], changes: [3] }))).toEqual({ focus: [good, newArea], changes: [] });
   });
   it("/data still opens after a failed hourly run (detail is an error name, not JSON)", async () => {
     expect(coachchalkStatus("TypeError")).toBeUndefined();
@@ -86,7 +87,8 @@ describe("derived layer", () => {
     await recomputeAll(d1, today, new Date().toISOString(), 10);
     cases.forEach(([bed, wake], i) => {
       const row = raw.prepare("SELECT value FROM daily_metrics WHERE metric = 'sleep_hours_self' AND local_date = ?").get(day(i + 1)) as { value: number } | undefined;
-      expect(row?.value ?? null).toBe(hoursBetweenClock(bed, wake));
+      const h = hoursBetweenClock(bed, wake);
+      expect(row?.value ?? null).toBe(h !== null && h > 0 && h <= 16 ? h : null);
     });
   });
   it("one metric in two units on a day does not break the recompute", async () => {
