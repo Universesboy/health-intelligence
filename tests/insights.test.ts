@@ -65,6 +65,38 @@ describe("report", () => {
   });
 });
 
+describe("daily actions", () => {
+  const base = { today, goal: "performance" as const, load: [], redFlags: [], pain: [], waterTargetMl: null, targetWeightKg: null };
+  const observational = /近 7 天|平常水平|高于|低于/;
+  it("there is always at least one thing to do, even with no data", () => {
+    const r = buildReport({ ...base, series: {}, readinessLoggedToday: false });
+    expect(r.focus.map((f) => f.key)).toEqual(["log_readiness"]);
+    const ok = buildReport({ ...base, series: {}, readinessLoggedToday: true, usualBedLocal: "23:00" });
+    expect(ok.focus[0]?.title).toBe("今晚 23:00 按时上床");
+  });
+  it("focus titles say what to do; the observation and numbers move to the reason", () => {
+    const r = buildReport({ ...base, usualBedLocal: "00:15", series: {
+      sleep_hours_self: daily(35, (i) => (i >= 28 ? 6.2 : 7.4)), steps: daily(35, (i) => (i >= 28 ? 6000 : 10000)), readiness: daily(35, (i) => (i >= 28 ? 2 : 4)) } });
+    expect(r.focus.length).toBe(3);
+    for (const f of r.focus) { expect(f.title).not.toMatch(observational); expect(f.detail.length).toBeGreaterThan(5); }
+    expect(r.focus.find((f) => f.key === "short_sleep")?.detail).toContain("23:45"); // 30 min before 00:15, across midnight
+    expect(r.focus.find((f) => f.key === "trend_steps")?.detail).toContain("10,000");
+  });
+  it("short sleep advice uses today's teaching minutes when Coachchalk has them", () => {
+    const sleep = daily(35, (i) => (i === 34 ? 5.4 : 7.5));
+    expect(buildReport({ ...base, teachingMinToday: 180, series: { sleep_hours_device: sleep } }).focus[0]?.title).toContain("今天的 180 分钟课");
+    expect(buildReport({ ...base, teachingMinToday: null, series: { sleep_hours_device: sleep } }).focus[0]?.title).toContain("今天有课的话");
+  });
+  it("weight advice follows the direction of the target", () => {
+    const rising = daily(28, (i) => 70 + i * 0.05); // moving away from a lower target
+    const down = buildReport({ ...base, goal: "weight", targetWeightKg: 68, series: { body_mass: rising } });
+    expect(down.focus.find((f) => f.key === "weight_slope")?.title).toContain("主食");
+    const falling = daily(28, (i) => 70 - i * 0.05); // moving away from a higher target
+    const up = buildReport({ ...base, goal: "weight", targetWeightKg: 74, series: { body_mass: falling } });
+    expect(up.focus.find((f) => f.key === "weight_slope")?.title).toContain("蛋白质");
+  });
+});
+
 describe("completeness", () => {
   const empty: Coverage = { days: 28, weighIns: 0, weighInSpanDays: 0, sleepNights: 0, deviceSleepNights: 0, wakeTimes: 0, stepsDays: 0,
     teachingDays: 0, teachingDaysWithIntensity: 0, workouts: 0, workoutsWithRpe: 0, subjectiveDays: 0, hrvDays: 0, restingHrDays: 0,

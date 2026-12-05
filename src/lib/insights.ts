@@ -5,7 +5,7 @@ import { addDays } from "./time";
 import { median } from "./stats";
 import type { Goal } from "./completeness";
 
-export const ENGINE_VERSION = 1;
+export const ENGINE_VERSION = 2; // 2: focus items are actions (verb first), at least one per day
 
 export type Point = { date: string; value: number };
 export type Series = Record<string, Point[]>;
@@ -34,6 +34,12 @@ export interface Context {
   pain: { area: string; severity: number | null }[];
   waterTargetMl: number | null;
   targetWeightKg: number | null;
+  /** Teaching minutes already logged in Coachchalk today (completed lessons only), null when unknown. */
+  teachingMinToday?: number | null;
+  /** Usual bedtime from the profile ("HH:MM"), for a concrete sleep action. */
+  usualBedLocal?: string | null;
+  /** Whether today's recovery feeling (readiness) has been logged. */
+  readinessLoggedToday?: boolean;
 }
 
 export interface Report {
@@ -260,42 +266,115 @@ export function buildReport(ctx: Context, wakeClocks: string[] = []): Report {
       title: "今天的教学负荷缺少强度", detail: "教学时长已从 Coachchalk 自动获取，再点一下教学强度（1–10）就能计算负荷。" });
   }
 
-  // ---------- Focus: 1–3 things for today ----------
+  // ---------- Focus: 1–3 things to DO today ----------
+  // Every item starts with a verb (what to do today); the detail says why, with the numbers.
+  // DESIGN.md › Voice: a finding without an action belongs on /insights, not in the hero.
   if (ctx.redFlags.length) {
     focus.push({ key: "red_flag", area: "recovery", tone: "alert", confidence: "high",
-      title: "你报告了需要马上就医评估的症状", detail: "请拨打 911 或前往急诊，不要等待本系统的分析。" });
+      title: "现在就去就医：拨打 911 或去最近的急诊", detail: "你报告了需要马上由医疗人员评估的症状，不要等待本系统的分析。" });
     return { focus, changes, links, quality, engineVersion: ENGINE_VERSION };
   }
+  const teaching = ctx.teachingMinToday ?? null;
+  const classes = teaching && teaching > 0 ? `今天的 ${fmt(teaching, 0)} 分钟课` : "今天有课的话";
   const painful = ctx.pain.filter((p) => (p.severity ?? 0) >= 4);
   if (painful.length) {
+    const areas = painful.map((p) => p.area).join("、");
     focus.push({ key: "pain", area: "recovery", tone: "watch", confidence: "high",
-      title: `${painful.map((p) => p.area).join("、")}疼痛：今天避开会加重它的动作`,
-      detail: "示范时减少该部位的爆发动作。持续超过 3 天、夜间痛或肿胀，请找医生或物理治疗师评估。" });
+      title: `${classes}避开会加重${areas}疼痛的动作`,
+      detail: `你报告${areas}疼痛 ${Math.max(...painful.map((p) => p.severity ?? 0))}/10。示范时减少该部位的爆发动作；持续超过 3 天、夜间痛或肿胀，请找医生或物理治疗师评估。` });
   }
   const lastNight = sleep.find((p) => p.date === today);
   const sleepCmp = compareRecent(sleep, today);
   if (lastNight && (lastNight.value < 6 || (sleepCmp && lastNight.value < sleepCmp.baseline - 1))) {
     focus.push({ key: "short_sleep", area: "sleep", tone: "watch", confidence: sleepCmp ? "high" : "medium",
-      title: `昨晚只睡了 ${fmt(lastNight.value, 1)} 小时`,
-      detail: (sleepCmp ? `比你平常（${fmt(sleepCmp.baseline, 1)} 小时）少。` : "")
-        + "今天高强度示范量力而行，下午 2 点后少喝咖啡，今晚争取提前 30 分钟上床。" });
+      title: `${classes}示范以口述为主，少陪打；下午 2 点后不喝咖啡`,
+      detail: `昨晚睡了 ${fmt(lastNight.value, 1)} 小时` + (sleepCmp ? `，比你平常（${fmt(sleepCmp.baseline, 1)} 小时）少。` : "。")
+        + (ctx.usualBedLocal ? ` 今晚争取 ${earlier(ctx.usualBedLocal, 30)} 前上床。` : " 今晚争取提前 30 分钟上床。") });
   }
   if (ratio !== null && ratio > 1.3) {
     focus.push({ key: "load_high", area: "load", tone: "watch", confidence: "medium",
-      title: "本周负荷上升较快，留出一天轻量日", detail: `近 7 天/4 周负荷比 ${ratio.toFixed(2)}。有课的话减少自己陪打和喂球量。` });
+      title: "这周安排一天轻量日：少喂球、少陪打",
+      detail: `近 7 天负荷是 4 周平均的 ${ratio.toFixed(2)} 倍（教学时长×强度 + 训练时长×RPE）。短期上升太快时疲劳和伤病风险更高。` });
   }
   const water = s.water?.find((p) => p.date === addDays(today, -1));
   if (ctx.waterTargetMl && water && water.value < ctx.waterTargetMl * 0.6) {
     focus.push({ key: "water_low", area: "nutrition", tone: "neutral", confidence: "medium",
-      title: "昨天饮水明显少于目标", detail: `昨天记录 ${fmt(water.value, 0)} mL，目标 ${fmt(ctx.waterTargetMl, 0)} mL。上课前后各一瓶水最容易做到。` });
+      title: "上课前后各喝一瓶水",
+      detail: `昨天记录 ${fmt(water.value, 0)} mL，目标 ${fmt(ctx.waterTargetMl, 0)} mL。` });
   }
   if (ctx.goal === "weight" && !(s.body_mass ?? []).some((p) => p.date >= addDays(today, -6))) {
     focus.push({ key: "weigh_in", area: "body", tone: "neutral", confidence: "high",
-      title: "这周还没称体重", detail: "明早起床、如厕后称一次。体重目标需要每周约 3 次称重才能看清趋势。" });
+      title: "明早起床、如厕后称一次体重", detail: "这周还没有称重。体重目标需要每周约 3 次称重才能看清趋势。" });
   }
-  for (const f of changes) if (focus.length < 3 && f.tone === "watch" && !focus.some((x) => x.area === f.area)) focus.push(f);
-  for (const f of changes) if (focus.length < 3 && f.tone === "good" && !focus.some((x) => x.key === f.key)) focus.push(f);
+  for (const f of changes) if (focus.length < 3 && f.tone === "watch" && !focus.some((x) => x.area === f.area)) {
+    const a = actionFor(f, ctx, wakeClocks); if (a) focus.push(a);
+  }
+  if (!focus.length && todayLoad && todayLoad.coachingMinutes > 0 && todayLoad.coachingLoad === null) {
+    focus.push({ key: "log_intensity", area: "load", tone: "neutral", confidence: "high",
+      title: "下课后点一下今天的教学强度", detail: `今天 Coachchalk 记了 ${fmt(todayLoad.coachingMinutes, 0)} 分钟教学，有了强度（1–10）才能算出负荷。` });
+  }
+  for (const f of changes) if (focus.length < 3 && f.tone === "good" && !focus.some((x) => x.key === f.key)) {
+    const a = actionFor(f, ctx, wakeClocks); if (a) focus.push(a);
+  }
+  if (!focus.length) {
+    // A normal day still gets one concrete thing, chosen from what the data can support.
+    focus.push(ctx.readinessLoggedToday === false
+      ? { key: "log_readiness", area: "recovery", tone: "neutral", confidence: "high",
+          title: "点一下今天的恢复感受", detail: "每天一次，两周后就能和睡眠、教学量放在一起看关联。" }
+      : teaching && teaching >= 120
+        ? { key: "keep_hydrated", area: "recovery", tone: "good", confidence: "medium",
+            title: "课间补水，课后拉伸 10 分钟", detail: `今天已经有 ${fmt(teaching, 0)} 分钟教学，各项指标都在你的平常范围内。` }
+        : { key: "keep_rhythm", area: "sleep", tone: "good", confidence: "medium",
+            title: ctx.usualBedLocal ? `今晚 ${ctx.usualBedLocal} 按时上床` : "今晚按平常的时间上床",
+            detail: "各项指标都在你的平常范围内，保持现在的节奏。" });
+  }
   return { focus: focus.slice(0, 3), changes, links, quality, engineVersion: ENGINE_VERSION };
+}
+
+/** "HH:MM" minus some minutes, wrapping past midnight. */
+function earlier(clock: string, minutes: number) {
+  const [h, m] = clock.split(":").map(Number);
+  const t = ((h! * 60 + m! - minutes) % 1440 + 1440) % 1440;
+  return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+}
+
+/** The usual (median) clock time of recent wake-ups, around midnight handled. */
+function medianClock(clocks: string[]): string | null {
+  if (clocks.length < 5) return null;
+  const mins = clocks.map((c) => { const [h, m] = c.split(":").map(Number); return h! * 60 + m!; }).sort((a, b) => a - b);
+  const mid = mins[Math.floor(mins.length / 2)]!;
+  const rounded = Math.round(mid / 15) * 15 % 1440;
+  return `${String(Math.floor(rounded / 60)).padStart(2, "0")}:${String(rounded % 60).padStart(2, "0")}`;
+}
+
+/** A trend or regularity finding turned into what to do today; the observation becomes the reason. */
+function actionFor(f: Finding, ctx: Context, wakeClocks: string[]): Finding | null {
+  const why = f.detail;
+  const act = (title: string): Finding => ({ ...f, title, detail: why });
+  switch (f.key) {
+    case "trend_sleep_hours_device": case "trend_sleep_hours_self":
+      return f.tone === "watch" ? act(ctx.usualBedLocal ? `今晚 ${earlier(ctx.usualBedLocal, 30)} 前上床，比平常早半小时` : "今晚比平常早 30 分钟上床")
+        : act("保持现在的上床时间");
+    case "trend_steps":
+      return f.tone === "watch" ? act("今天课间或课后步行 15 分钟") : act("保持现在的活动量");
+    case "trend_readiness":
+      return f.tone === "watch" ? act("今天把自己陪打和示范的强度降一档") : act("恢复不错，今天可以安排一次高质量训练");
+    case "trend_resting_heart_rate": case "trend_hrv_sdnn":
+      return f.tone === "watch" ? act("今天不做高强度训练，留意是否在生病") : act("保持现在的作息和训练量");
+    case "wake_regularity": {
+      const usual = medianClock(wakeClocks.slice(-14));
+      return f.tone === "watch" ? act(usual ? `明早固定 ${usual} 起床，周末也一样` : "明早和平时同一时间起床，周末也一样") : null;
+    }
+    case "weight_slope": {
+      if (f.tone === "good") return act("体重在朝目标走，保持现在的饮食");
+      if (f.tone !== "watch" || ctx.targetWeightKg === null) return null;
+      const last = (ctx.series.body_mass ?? []).at(-1)?.value;
+      if (last === undefined) return null;
+      return act(ctx.targetWeightKg < last ? "这周晚饭主食减到半份，其他照常" : "这周每天加一份蛋白质加餐（奶、蛋或豆制品）");
+    }
+    default:
+      return null;
+  }
 }
 
 export const CONFIDENCE_LABEL: Record<Confidence, string> = { high: "数据充分", medium: "数据尚可", low: "仅供参考" };

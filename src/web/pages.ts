@@ -98,6 +98,9 @@ async function loadReport(db: D1Database, today: string, tz: string, profile: Pr
     redFlags: parseJsonArray(checkin?.red_flags).filter((f): f is string => typeof f === "string" && f in RED_FLAGS),
     pain: parseJsonArray(checkin?.pain_areas) as { area: string; severity: number | null }[],
     waterTargetMl: profile?.water_target_ml ?? null, targetWeightKg: profile?.target_weight_kg ?? null,
+    teachingMinToday: load.find((l) => l.date === today)?.coachingMinutes ?? null,
+    usualBedLocal: profile?.usual_bed_local ?? null,
+    readinessLoggedToday: typeof checkin?.readiness === "number",
   }, wake);
   return { series, load, report };
 }
@@ -220,7 +223,7 @@ export function registerPages(app: Hono<AppEnv>) {
 <section class="board-wrap" aria-labelledby="hero"><div class="board">
   <div><p class="eyebrow">${esc(today)} · ${weekday(today)} · 目标：${GOAL_LABELS[goal]}</p>
   <h1 id="hero" style="margin-top:6px">${greet}，Colin</h1>
-  <p class="lede">${work?.teaching_min ? `今天 Coachchalk 里有 ${work.lessons} 节课，共 ${work.teaching_min} 分钟教学。` : "今天 Coachchalk 里没有已完成的课。"}${report.focus.length ? " 今天最值得关注的是：" : ""}</p>
+  <p class="lede">${work?.teaching_min ? `今天 Coachchalk 里有 ${work.lessons} 节课，共 ${work.teaching_min} 分钟教学。` : "今天 Coachchalk 里没有已完成的课。"}${report.focus.length ? " 今天要做的：" : ""}</p>
   ${report.focus.length ? `<ul class="focus-list">${report.focus.map((f) => findingItem(f, true)).join("")}</ul>`
     : `<p class="focus-empty">${icon("check", 14)} 今天没有需要特别留意的变化。数据越完整，提示越具体。</p>`}
   </div>
@@ -545,7 +548,7 @@ ${(series.resting_heart_rate?.length || series.hrv_sdnn?.length) ? card("heart",
       `<section class="card"><div class="card-head"><div><h2>${title}</h2><p>${sub}</p></div></div>${items.length ? `<ul class="list">${items.map((f) => findingItem(f)).join("")}</ul>` : `<p class="empty">${emptyText}</p>`}</section>`;
     return c.html(page("洞察", `
 <div class="notice info">${icon("info", 18)}<div><strong>怎么得出的</strong><br><span class="small">所有数字由确定性规则计算：和你自己 28 天的中位数比较、线性趋势、秩相关。数据不足时直接说明，不做结论；相关不代表因果。不是医疗诊断。</span></div></div>
-${block("今天最值得关注", "最多 3 条", report.focus, "今天没有需要特别留意的事情。")}
+${block("今天要做的事", "最多 3 条，每条附原因和依据的数字", report.focus, "今天没有需要特别留意的事情。")}
 <div class="grid two">
 ${block("最近的变化", "近 7 天 vs 之前 4 周", report.changes, "变化不明显，或数据还不够（需要近 7 天至少 4 天、之前至少 14 天）。")}
 ${block("可能的关联", "近 60 天，至少 21 天配对数据", report.links, "配对数据不足 21 天，暂不分析关联。")}
