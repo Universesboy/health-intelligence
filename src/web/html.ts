@@ -36,6 +36,7 @@ export const CSS = String.raw`
   --series-body:#2a73a8;--series-body-soft:#e4eff8;
   --series-recovery:#0f8f7a;--series-recovery-soft:#dff3ef;
   --band:rgba(30,42,36,.07);
+  --band-strong:rgba(30,42,36,.18);
   --shadow-xs:0 1px 2px rgba(23,32,28,.05);
   --shadow-card:0 1px 0 rgba(255,255,255,.7) inset,0 1px 2px rgba(23,32,28,.05),0 8px 24px -12px rgba(23,32,28,.18);
   --shadow-lift:0 1px 0 rgba(255,255,255,.7) inset,0 2px 4px rgba(23,32,28,.06),0 22px 40px -18px rgba(23,32,28,.32);
@@ -236,7 +237,7 @@ code{font-size:12px;word-break:break-all}
 .chart text{font:11px var(--font-sans);fill:var(--color-text-muted)}
 .chart .grid-line{stroke:var(--color-border);stroke-width:1}
 .chart[tabindex]{touch-action:pan-y pinch-zoom;cursor:crosshair}.chart[tabindex]:focus-visible{outline:2px solid var(--color-brand);outline-offset:4px;border-radius:4px}
-.chart .hit{stroke:var(--color-text);stroke-width:2.4}.chart .day-hit.hit{fill:rgba(30,42,36,.14);stroke:var(--color-text);stroke-width:1.5}
+.chart .hit{stroke:var(--color-text);stroke-width:2.4}.chart .day-hit.hit{fill:var(--band-strong)}
 .chart-readout{min-height:1.4em;margin:6px 0 0;font-size:var(--text-sm);color:var(--color-text);font-variant-numeric:tabular-nums}
 .chart-meta{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;color:var(--color-text-muted);font-size:var(--text-xs)}
 .chart-meta i{display:inline-block;width:10px;height:10px;margin-right:4px;border-radius:2px;vertical-align:-1px}
@@ -421,7 +422,7 @@ if(vv){
     };
     svg.addEventListener("pointerdown",pick);
     svg.addEventListener("pointermove",(e)=>{if(e.pointerType==="mouse"||e.buttons)pick(e);});
-    svg.addEventListener("pointerleave",(e)=>{if(e.pointerType==="mouse"&&document.activeElement!==svg)clear();});
+    svg.addEventListener("pointerleave",(e)=>{if(e.pointerType==="mouse"&&!svg.matches(":focus-visible"))clear();});
     svg.addEventListener("blur",clear);
     svg.addEventListener("keydown",(e)=>{
       if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();show(at<0?xs.length-1:at+(e.key==="ArrowRight"?1:-1));}

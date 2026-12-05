@@ -93,7 +93,7 @@ describe("stylesheet and script are cached files", () => {
       expect(res.headers.get("cache-control")).toContain("immutable");
     }
   });
-  it("a page from the previous deploy still gets styles, briefly cached", async () => {
+  it("a page from another deploy still gets styles and script, not cached", async () => {
     const res = await app.fetch(new Request("http://localhost/assets/app-00000000.css"), env, ctx);
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
