@@ -18,6 +18,14 @@ export function registerBrandRoutes(app: Hono<AppEnv>) {
   for (const a of Object.values(ASSETS)) {
     app.get(a.path, () => new Response(a.body, { headers: { "content-type": a.type, "cache-control": "public, max-age=31536000, immutable" } }));
   }
+  // A page from the previous deploy may still ask for its old fingerprint: serve the current file,
+  // briefly cached, rather than a 404 that leaves the page unstyled.
+  app.get("/assets/:name", (c) => {
+    const m = /^app-[0-9a-f]{8}\.(css|js)$/.exec(c.req.param("name"));
+    if (!m) return c.notFound();
+    const a = m[1] === "css" ? ASSETS.css : ASSETS.js;
+    return new Response(a.body, { headers: { "content-type": a.type, "cache-control": "public, max-age=300" } });
+  });
   // Older iOS versions probe this name when no link tag is found.
   app.get("/apple-touch-icon-precomposed.png", (c) => c.redirect("/apple-touch-icon.png", 301));
   app.get("/icon.svg", () => new Response(ICON_SVG, { headers: { "content-type": "image/svg+xml", "cache-control": CACHE } }));
