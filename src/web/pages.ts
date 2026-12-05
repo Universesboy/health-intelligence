@@ -2,12 +2,12 @@
 // layer; every write goes through a preview or a single explicit tap.
 import type { Hono } from "hono";
 import type { AppEnv } from "../lib/auth";
-import { addDays, isIsoDate, localDate, localParts } from "../lib/time";
+import { addDays, isIsoDate, localClock, localDate, localParts, localStamp } from "../lib/time";
 import { sha256Hex } from "../lib/crypto";
 import { BASELINE_MIN_DAYS } from "../lib/stats";
 import { recomputeAll } from "../jobs/derived";
 import { analyses, GOAL_LABELS, isGoal, nextSteps, notNeeded, readinessScore, type Analysis, type Goal } from "../lib/completeness";
-import { buildReport, CONFIDENCE_LABEL, ENGINE_VERSION, TONES, type Finding, type Report } from "../lib/insights";
+import { baselineTone, buildReport, CONFIDENCE_LABEL, ENGINE_VERSION, TONES, type Finding, type Report } from "../lib/insights";
 import { parseHealthSentence, PROPOSAL_LABELS, type Proposal } from "../lib/nl-parse";
 import { all, CHECKIN_FIELDS, getCoverage, getLoad, getProfile, getSeries, getWakeClocks, goalOf, lastPoint, mergeCheckin, one,
   quickObservation, quickSourceId, QUICK_METRICS, type Profile } from "./data";
@@ -115,11 +115,29 @@ async function saveSnapshot(db: D1Database, today: string, report: Report, score
   ).bind(today, hash, payload, ENGINE_VERSION, new Date().toISOString()).run();
 }
 
-function scale(name: string, current: unknown, labels: string[], start = 1, legend = "") {
-  return `<fieldset class="scale"><legend>${legend}</legend>${labels.map((l, i) => {
+function scale(name: string, current: unknown, labels: string[], start = 1, legend = "", autosave = false) {
+  return `<fieldset class="scale"${autosave ? " data-autosave-field" : ""}><legend>${legend}</legend>${labels.map((l, i) => {
     const v = i + start;
     return `<label><input type="radio" name="${name}" value="${v}"${current === v ? " checked" : ""}><span>${v}${l ? `<small>${esc(l)}</small>` : ""}</span></label>`;
   }).join("")}</fieldset>`;
+}
+
+/** A path on this site to go back to, or null. Parsed as the browser would, so "//x", "/\\x" or tabs cannot leave the site. */
+export function sameSitePath(value: unknown, requestUrl: string): string | null {
+  if (typeof value !== "string" || !value.startsWith("/")) return null;
+  try {
+    const own = new URL(requestUrl).origin; const u = new URL(value, requestUrl);
+    if (u.origin !== own) return null;
+    // "/.//evil.com" resolves on this site but its path "//evil.com" would leave it as a Location header.
+    if (u.pathname.startsWith("//") || u.pathname.startsWith("/\\")) return null;
+    return `${u.pathname}${u.search}${u.hash}`;
+  } catch { return null; }
+}
+
+/** One-line confirmation after a save or delete (the redirect carries ?saved=1 / ?deleted=1). */
+function flash(query: (k: string) => string | undefined) {
+  const text = query("saved") ? "已保存。" : query("deleted") ? "已删除。" : "";
+  return text ? `<div class="notice success flash" role="status">${icon("check", 18)}<div><strong>${text}</strong></div></div>` : "";
 }
 
 const sayBox = (placeholder = "说一句：今天体重 77 公斤，昨晚睡了七个半小时，感觉恢复不错") => `<form class="say" method="post" action="/log/sentence">
@@ -168,10 +186,11 @@ export function registerPages(app: Hono<AppEnv>) {
       let delta = "";
       if (p && b && b.n >= BASELINE_MIN_DAYS && b.median !== null) {
         const d = p.value - b.median; const sig = Math.abs(d) > Math.max((b.mad ?? 0) * 1.4826, b.median * 0.03);
-        delta = `<span class="delta ${sig ? "watch" : "neutral"}">${sig ? (d > 0 ? "↑" : "↓") : "≈"} 平常 ${num(b.median, digits)}</span>`;
+        const tone = sig ? baselineTone(metric, d, profile?.target_weight_kg != null ? profile.target_weight_kg - b.median : null) : "neutral";
+        delta = `<span class="delta ${tone}">${sig ? (d > 0 ? "↑" : "↓") : "≈"} 平常 ${num(b.median, digits)}</span>`;
       } else if (b) delta = `<span class="delta neutral">基线 ${b.n}/${BASELINE_MIN_DAYS} 天</span>`;
       return `<a class="tile${p ? "" : " missing"}" href="${href}" style="--accent:${color}"><span class="label">${icon(ic, 15)}${label}</span>
-<span class="value">${p ? `${num(p.value, digits)}<small>${unit}</small>` : "暂无数据"}</span>
+<span class="value">${p ? `${num(p.value, digits)}<small>${unit}</small>` : "未记录"}</span>
 <span class="meta">${p ? `${fresh ? (p.date === today ? "今天" : "昨天") : p.date}` : "看看怎么获取 →"} ${delta}</span>${sparkline(series[metric] ?? [], from30, today, color)}</a>`;
     };
     const order: Record<Goal, string[]> = {
@@ -197,7 +216,7 @@ export function registerPages(app: Hono<AppEnv>) {
     const hour = localParts(new Date(), tz).hour;
     const greet = hour < 11 ? "早上好" : hour < 18 ? "下午好" : "晚上好";
 
-    return c.html(page("今天", `${emergency}${connectBanner(hae)}
+    return c.html(page("今天", `${flash((k) => c.req.query(k))}${emergency}${connectBanner(hae)}
 <section class="board-wrap" aria-labelledby="hero"><div class="board">
   <div><p class="eyebrow">${esc(today)} · ${weekday(today)} · 目标：${GOAL_LABELS[goal]}</p>
   <h1 id="hero" style="margin-top:6px">${greet}，Colin</h1>
@@ -212,12 +231,12 @@ export function registerPages(app: Hono<AppEnv>) {
 ${sayBox()}
 
 <div class="grid split">
-<form class="card" method="post" action="/checkin/quick"><input type="hidden" name="local_date" value="${today}">
-  <div class="card-head"><div><h2>今天感觉怎么样</h2><p>点一下就保存，空着就是“未知”。${checkin?.updated_at ? `已于 ${esc(String(checkin.updated_at).slice(11, 16))} UTC 更新。` : ""}</p></div></div>
+<form class="card" id="checkin" method="post" action="/checkin/quick" data-autosave><input type="hidden" name="local_date" value="${today}">
+  <div class="card-head"><div><h2>今天感觉怎么样</h2><p>点一下就保存，空着就是“未知”。<span class="save-state" data-save-state role="status" aria-live="polite">${checkin?.updated_at ? `已于 ${esc(localClock(String(checkin.updated_at), tz))} 保存` : ""}</span></p></div></div>
   <div class="grid" style="gap:14px">
-  ${scale("readiness", checkin?.readiness, ["很差", "偏累", "一般", "不错", "满血"], 1, "恢复感受")}
-  ${scale("sleep_quality", checkin?.sleep_quality, ["很差", "", "", "", "很好"], 1, "昨晚睡眠质量")}
-  ${work?.teaching_min ? scale("coaching_intensity", checkin?.coaching_intensity, ["", "", "", "", "", "", "", "", "", ""], 1, `教学强度（喂球/示范/对抗多 = 高）${lastIntensity && checkin?.coaching_intensity == null ? ` · 上次 ${lastIntensity.coaching_intensity}` : ""}`) : ""}
+  ${scale("readiness", checkin?.readiness, ["很差", "偏累", "一般", "不错", "满血"], 1, "恢复感受", true)}
+  ${scale("sleep_quality", checkin?.sleep_quality, ["很差", "", "", "", "很好"], 1, "昨晚睡眠质量", true)}
+  ${work?.teaching_min ? scale("coaching_intensity", checkin?.coaching_intensity, ["", "", "", "", "", "", "", "", "", ""], 1, `教学强度（喂球/示范/对抗多 = 高）${lastIntensity && checkin?.coaching_intensity == null ? ` · 上次 ${lastIntensity.coaching_intensity}` : ""}`, true) : ""}
   </div>
   <details class="more"${pain.length || redFlags.length ? " open" : ""}><summary>睡眠时间、疲劳、酸痛与症状</summary>
   <div class="form-grid" style="margin-top:12px">
@@ -278,7 +297,8 @@ ${sayBox()}
         JSON.stringify(list(form.red_flags).filter((f) => f in RED_FLAGS)), day).run();
     }
     await recomputeAll(c.env.DB, today);
-    return c.redirect(typeof form.back === "string" && form.back.startsWith("/") ? form.back : "/", 303);
+    if ((c.req.header("accept") ?? "").includes("application/json")) return c.json({ ok: true, savedAt: localClock(new Date(), tz) });
+    return c.redirect(sameSitePath(form.back, c.req.url) ?? "/?saved=1", 303);
   });
 
   // ---------------- Log ----------------
@@ -303,7 +323,7 @@ ${sayBox()}
     const SLOT: Record<string, string> = { breakfast: "早餐", lunch: "午餐", dinner: "晚餐", snack: "加餐" };
     const SIZE: Record<string, string> = { light: "少", normal: "正常", large: "多" };
     const pending = workouts.filter((w) => w.rpe === null);
-    return c.html(page("记录", `
+    return c.html(page("记录", `${flash((k) => c.req.query(k))}
 ${sayBox("例如：体重 76.8，昨晚 12 点睡 7 点起，午饭牛肉面，喝了 3 杯水")}
 <div class="grid three">
   <form class="card" method="post" action="/log/quick"><input type="hidden" name="metric" value="body_mass">
@@ -360,14 +380,14 @@ ${meals.length ? `<ul class="list">${meals.map((m) => `<li><span class="ico">${i
     const day = isIsoDate(form.local_date) && form.local_date <= today ? form.local_date : today;
     await quickObservation(c.env.DB, await quickSourceId(c.env.DB), metric, value, day, new Date(), "form").run();
     await recomputeAll(c.env.DB, today);
-    return c.redirect("/log", 303);
+    return c.redirect("/log?saved=1", 303);
   });
 
   app.post("/log/obs/:id/delete", async (c) => {
     // Only entries typed in this app can be deleted here; device data is removed per source on the privacy page.
     await c.env.DB.prepare("DELETE FROM observations WHERE id = ? AND source_id IN (SELECT id FROM sources WHERE kind = 'quick_entry')").bind(c.req.param("id")).run();
     await recomputeAll(c.env.DB, localDate(new Date(), c.env.LOCAL_TIME_ZONE));
-    return c.redirect("/log", 303);
+    return c.redirect("/log?deleted=1", 303);
   });
 
   app.post("/log/meal", async (c) => {
@@ -387,13 +407,13 @@ ${meals.length ? `<ul class="list">${meals.map((m) => `<li><span class="ico">${i
     await c.env.DB.prepare("INSERT INTO meals (id, local_date, slot, description, size, protein_serving, entry_method, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(crypto.randomUUID(), today, slot, desc, size, protein, method, new Date().toISOString()).run();
     await recomputeAll(c.env.DB, today);
-    return c.redirect("/log", 303);
+    return c.redirect("/log?saved=1", 303);
   });
 
   app.post("/log/meal/:id/delete", async (c) => {
     await c.env.DB.prepare("DELETE FROM meals WHERE id = ?").bind(c.req.param("id")).run();
     await recomputeAll(c.env.DB, localDate(new Date(), c.env.LOCAL_TIME_ZONE));
-    return c.redirect("/log", 303);
+    return c.redirect("/log?deleted=1", 303);
   });
 
   app.post("/workouts/rpe", async (c) => {
@@ -402,7 +422,7 @@ ${meals.length ? `<ul class="list">${meals.map((m) => `<li><span class="ico">${i
       .filter(([, v]) => v !== null).map(([id, v]) => c.env.DB.prepare("UPDATE workouts SET rpe = ? WHERE id = ?").bind(v, id));
     if (statements.length) await c.env.DB.batch(statements);
     await recomputeAll(c.env.DB, localDate(new Date(), c.env.LOCAL_TIME_ZONE));
-    return c.redirect("/log", 303);
+    return c.redirect("/log?saved=1", 303);
   });
 
   // One sentence -> preview -> confirm. Nothing is written by the first step.
@@ -546,7 +566,7 @@ ${history.length ? history.map((h) => { const p = parseSnapshot(h.payload); if (
       all<{ id: string; kind: string; name: string; last_seen_at: string | null; revoked_at: string | null }>(db, "SELECT id, kind, name, last_seen_at, revoked_at FROM sources ORDER BY created_at"),
       all<{ received_at: string; status: string; records_upserted: number | null; records_skipped: number | null; error: string | null; name: string }>(db,
         "SELECT b.received_at, b.status, b.records_upserted, b.records_skipped, b.error, s.name FROM ingest_batches b JOIN sources s ON s.id = b.source_id ORDER BY b.received_at DESC LIMIT 8"),
-      all<{ run_key: string; status: string; detail: string | null }>(db, "SELECT run_key, status, detail FROM job_runs WHERE job = 'hourly' ORDER BY ran_at DESC LIMIT 1"),
+      all<{ run_key: string; status: string; detail: string | null; ran_at: string }>(db, "SELECT run_key, status, detail, ran_at FROM job_runs WHERE job = 'hourly' ORDER BY ran_at DESC LIMIT 1"),
       all<{ metric: string; d30: number; last: string }>(db, "SELECT metric, SUM(local_date >= ?) AS d30, MAX(local_date) AS last FROM daily_metrics WHERE local_date >= ? GROUP BY metric ORDER BY metric", addDays(today, -29), addDays(today, -89)),
     ]);
     const list28 = analyses(coverage, goal); const score = readinessScore(list28); const skip = notNeeded(list28);
@@ -559,7 +579,7 @@ ${history.length ? history.map((h) => { const p = parseSnapshot(h.payload); if (
       { name: "iPhone 健康数据（Health Auto Export）", ic: "phone", status: !hae.length ? "setup" : haeLast && Date.now() - Date.parse(haeLast) < 48 * 3_600_000 ? "live" : "stale",
         detail: hae.length ? `最近收到：${ago(haeLast)}。步数、距离、活动能量、体重、饮水，以及任何写入 Apple Health 的饮食数据。` : '还没有收到数据。用 <a href="/connect">连接 Apple Health</a> 向导一键配置，约 3 分钟。' },
       { name: "Coachchalk 工时", ic: "whistle", status: coach === "ok" ? "live" : coach ? "setup" : "setup",
-        detail: coach === "ok" ? `每小时自动同步教学时长（最近一次 ${esc(job!.run_key.replace("T", " "))}:07 UTC）。` : coach === "not_granted" ? "需要在 Coachchalk「工时」页打开「共享给 Coach Health」。" : "尚未运行或未配置。" },
+        detail: coach === "ok" ? `每小时自动同步教学时长（最近一次 ${esc(localStamp(job!.ran_at, c.env.LOCAL_TIME_ZONE))}）。` : coach === "not_granted" ? "需要在 Coachchalk「工时」页打开「共享给 Coach Health」。" : "尚未运行或未配置。" },
       { name: "手动 + 一句话记录", ic: "sparkles", status: "available", detail: "体重、饮水、腰围、睡眠、恢复感受、饮食。都会先给你确认。" },
       { name: "历史文件导入", ic: "file", status: "available", detail: "Health Auto Export 手动导出的 JSON。重复上传同一文件会被识别，不会重复导入。" },
       { name: "Apple Watch：睡眠阶段、心率、HRV、血氧", ic: "watch", status: coverage.hrvDays || coverage.deviceSleepNights ? "live" : "device", detail: "需要佩戴设备。接收与解析已经就绪，戴上后在 Health Auto Export 勾选对应指标即可。" },
@@ -592,8 +612,8 @@ ${skip.length ? `<div class="notice">${icon("check", 18)}<div><strong>当前目�
 <div class="grid two">
 <section class="card"><div class="card-head"><div><h2>各指标覆盖</h2><p>近 30 天有数据的天数 · 缺失不会被补值</p></div></div><div class="table-wrap"><table><tr><th>指标</th><th>近 30 天</th><th>最近一天</th></tr>
 ${metricCoverage.map((r) => `<tr><td>${esc(LABELS[r.metric] ?? r.metric)}</td><td>${r.d30}</td><td>${esc(r.last)}</td></tr>`).join("") || '<tr><td colspan="3" class="muted">还没有数据</td></tr>'}</table></div></section>
-<section class="card"><div class="card-head"><div><h2>最近收到的数据包</h2><p>写入/跳过条数（跳过 = 不在白名单或格式不对）</p></div></div><div class="table-wrap"><table><tr><th>时间 (UTC)</th><th>来源</th><th>状态</th><th>写入/跳过</th></tr>
-${batches.map((b) => `<tr><td>${esc(b.received_at.slice(5, 16).replace("T", " "))}</td><td>${esc(b.name)}</td><td>${b.status === "processed" ? '<span class="badge success">完成</span>' : b.status === "failed" ? `<span class="badge danger" title="${esc(b.error ?? "")}">失败</span>` : `<span class="badge neutral">${esc(b.status)}</span>`}</td><td>${b.records_upserted ?? "—"} / ${b.records_skipped ?? "—"}</td></tr>`).join("") || '<tr><td colspan="4" class="muted">还没有收到数据</td></tr>'}
+<section class="card"><div class="card-head"><div><h2>最近收到的数据包</h2><p>写入/跳过条数（跳过 = 不在白名单或格式不对）</p></div></div><div class="table-wrap"><table><tr><th>时间</th><th>来源</th><th>状态</th><th>写入/跳过</th></tr>
+${batches.map((b) => `<tr><td>${esc(localStamp(b.received_at, c.env.LOCAL_TIME_ZONE))}</td><td>${esc(b.name)}</td><td>${b.status === "processed" ? '<span class="badge success">完成</span>' : b.status === "failed" ? `<span class="badge danger" title="${esc(b.error ?? "")}">失败</span>` : `<span class="badge neutral">${esc(b.status)}</span>`}</td><td>${b.records_upserted ?? "—"} / ${b.records_skipped ?? "—"}</td></tr>`).join("") || '<tr><td colspan="4" class="muted">还没有收到数据</td></tr>'}
 </table></div></section></div>`, { path: "/data", subtitle: "完整性 · 来源 · 质量" }));
   });
 

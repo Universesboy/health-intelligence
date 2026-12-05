@@ -42,7 +42,7 @@ export const CSS = String.raw`
   --shadow-board:0 2px 0 rgba(255,255,255,.06) inset,0 30px 60px -28px rgba(10,20,15,.65),0 10px 20px -12px rgba(10,20,15,.4);
 }
 *,*::before,*::after{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%;background:var(--color-bg)}
+html{-webkit-text-size-adjust:100%;background:var(--color-bg);scroll-padding-bottom:calc(var(--mobile-nav-h) + env(safe-area-inset-bottom) + 16px)}
 body{margin:0;min-height:100dvh;color:var(--color-text);font:var(--text-md)/1.55 var(--font-sans);-webkit-font-smoothing:antialiased;
   background:
     radial-gradient(1200px 600px at 85% -10%,rgba(200,241,105,.20),transparent 60%),
@@ -243,6 +243,10 @@ code{font-size:12px;word-break:break-all}
 .range-tabs a{padding:4px 12px;border-radius:6px;color:var(--color-text-secondary);font-size:var(--text-sm);font-weight:600;text-decoration:none}
 .range-tabs a[aria-current=true]{background:var(--color-surface);color:var(--color-text);box-shadow:var(--shadow-xs)}
 
+/* Save feedback */
+.save-state{margin-left:6px;color:var(--color-success);font-weight:600}
+.save-state.error{color:var(--color-danger)}
+
 /* Notices */
 .notice{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;padding:14px 16px;border:1px solid var(--color-border);border-radius:var(--radius-lg);background:var(--color-surface)}
 .notice.danger{border-color:var(--color-danger-border);background:var(--color-danger-soft);color:var(--color-danger)}
@@ -282,6 +286,22 @@ code{font-size:12px;word-break:break-all}
   .mobile-nav a[aria-current=page] .icon{padding:3px 12px;border-radius:999px;background:var(--color-brand-soft);box-sizing:content-box}
   .status-row{flex-direction:column;align-items:flex-start}
   .chart text{font-size:19px}.chart.wide text{font-size:32px}
+  /* DESIGN.md rev 3: no decorative plates on phones; status is one compact row so today's focus and the
+     check-in reach the first screen. */
+  .stack{min-height:0;justify-items:stretch}
+  .stack-scene{display:none}
+  .stack-legend{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-width:none;margin-top:0}
+  .stack-legend li{grid-template-columns:10px minmax(0,1fr);row-gap:2px;padding:8px 10px;border-radius:var(--radius-lg);background:rgba(255,255,255,.06)}
+  .stack-legend b{grid-column:1/-1;font-size:var(--text-sm);line-height:1.3}
+  .focus-list{margin-top:14px}
+  /* Tap targets: 44px for icon buttons, rows and choices; 36px for small buttons and chips. */
+  .btn.sm,.chip,.range-tabs a{min-height:36px}
+  .range-tabs a{display:inline-flex;align-items:center}
+  .btn.icon-only{width:44px;min-height:44px}
+  .scale span{min-width:48px;height:44px}
+  .mobile-brand{display:inline-grid;place-items:center;min-width:44px;min-height:44px}
+  html[data-keyboard] .mobile-nav{display:none}
+  html[data-keyboard] .stage{padding-bottom:0}
 }
 /* Connect wizard */
 .connect-banner{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;padding:14px 16px;border-radius:var(--radius-lg);background:var(--color-brand);color:#fff;text-decoration:none;box-shadow:var(--shadow-card)}
@@ -316,6 +336,55 @@ details.trouble ol{margin:10px 0 0;padding-left:20px;display:grid;gap:6px}detail
 .chart.wide text{font-size:13px}
 @media (max-width:760px){.chart.wide text{font-size:32px}}
 `;
+
+/**
+ * Progressive enhancement only; every form still works without it.
+ * - [data-autosave]: a tap on a [data-autosave-field] choice saves that one field at once and says so.
+ * - The bottom nav steps aside while the on-screen keyboard is up (DESIGN.md › Phone stability).
+ */
+export const SHELL_JS = String.raw`(()=>{
+for(const f of document.querySelectorAll("form[data-autosave]")){
+  const out=f.querySelector("[data-save-state]");
+  let queue=Promise.resolve();let latest=0;let stalled=false;const failed=new Set();
+  const say=(text,error)=>{if(out){out.classList.toggle("error",Boolean(error));out.textContent=text;}};
+  f.addEventListener("change",(e)=>{
+    const t=e.target;
+    if(stalled||!(t instanceof HTMLInputElement)||!t.closest("[data-autosave-field]"))return;
+    const body=new URLSearchParams({local_date:f.elements.local_date.value,[t.name]:t.value});
+    const id=++latest;say("保存中…");
+    // One save at a time, in tap order, so the last tap is the value that is stored. A field whose save
+    // failed stays reported until that field saves; the line only updates when the newest save is done.
+    // After a timeout the server may still finish that save, so later taps are not sent on their own
+    // (they could arrive first and be overwritten); the 保存 button sends the whole form instead.
+    queue=queue.then(async()=>{
+      if(stalled)return;
+      const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),10000);
+      let savedAt="";
+      try{
+        const r=await fetch(f.action,{method:"POST",body,headers:{accept:"application/json"},credentials:"same-origin",signal:ctrl.signal});
+        if(!r.ok)throw new Error(String(r.status));
+        savedAt=(await r.json()).savedAt;failed.delete(t.name);
+      }catch(err){
+        if(ctrl.signal.aborted){stalled=true;say("网络较慢，不确定是否已保存，请点下面的「保存」",true);return;}
+        failed.add(t.name);
+      }finally{clearTimeout(timer);}
+      if(id!==latest)return;
+      if(failed.size)say("有一项没保存上，请点下面的「保存」",true);else say("已保存 "+savedAt);
+    });
+  });
+}
+// Back/forward cache restores an old page (old banner, old save line): load it fresh instead.
+window.addEventListener("pageshow",(e)=>{if(e.persisted)location.reload();});
+const url=new URL(location.href);
+if(url.searchParams.has("saved")||url.searchParams.has("deleted")){url.searchParams.delete("saved");url.searchParams.delete("deleted");history.replaceState(null,"",url.pathname+url.search+url.hash);}
+const vv=window.visualViewport;
+if(vv){
+  const root=document.documentElement;
+  const typing=()=>{const a=document.activeElement;return a instanceof HTMLElement&&a.matches("input:is(:not([type]),[type=text],[type=number],[type=search],[type=email],[type=tel],[type=url],[type=password]),textarea");};
+  const on=()=>{root.toggleAttribute("data-keyboard",typing()&&Math.abs(vv.scale-1)<0.01&&window.innerHeight-vv.height>150);};
+  vv.addEventListener("resize",on);document.addEventListener("focusin",on);document.addEventListener("focusout",()=>setTimeout(on,100));on();
+}
+})();`;
 
 type NavItem = { href: string; label: string; icon: IconName };
 const NAV: NavItem[] = [
@@ -362,5 +431,6 @@ export function page(title: string, body: string, opts: PageOptions = { path: ""
 <main class="content" id="main">${body}</main>
 </div>
 <nav class="mobile-nav" aria-label="主导航">${NAV.map((n) => `<a href="${n.href}"${current(n.href)}>${icon(n.icon, 20)}${n.label}</a>`).join("")}</nav>
+<script>${SHELL_JS}</script>
 </body></html>`;
 }

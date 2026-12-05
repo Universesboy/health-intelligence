@@ -56,6 +56,19 @@ const DIRECTION: Record<string, { label: string; unit: string; digits: number; h
   coaching_minutes: { label: "教学时长", unit: "分钟/天", digits: 0, higherIs: "neutral", minDelta: 30 },
 };
 
+/**
+ * Colour of a change against the personal baseline: whether it is good for the person, not how big it is.
+ * Body weight has no direction of its own; it follows the target weight when one is set.
+ * `towardTarget` = target minus baseline (null when no target).
+ */
+export function baselineTone(metric: string, delta: number, towardTarget: number | null = null): "good" | "watch" | "neutral" {
+  if (delta === 0) return "neutral";
+  if (metric === "body_mass") return !towardTarget ? "neutral" : Math.sign(delta) === Math.sign(towardTarget) ? "good" : "watch";
+  const dir = DIRECTION[metric]?.higherIs ?? "neutral";
+  if (dir === "neutral") return "neutral";
+  return (delta > 0) === (dir === "good") ? "good" : "watch";
+}
+
 function window(points: Point[] | undefined, from: string, to: string) {
   return (points ?? []).filter((p) => p.date >= from && p.date <= to);
 }

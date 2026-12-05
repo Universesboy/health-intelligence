@@ -4,7 +4,7 @@ import type { Env, IngestMessage } from "./env";
 import { requireAccess, requireSourceToken, type AppEnv } from "./lib/auth";
 import { sameOriginWrites } from "./lib/csrf";
 import { newToken, sha256Hex } from "./lib/crypto";
-import { localDate } from "./lib/time";
+import { localDate, localStamp } from "./lib/time";
 import { acceptPayload, MAX_PAYLOAD_BYTES, processBatch } from "./ingest/process";
 import { importCoachchalk } from "./jobs/coachchalk";
 import { recomputeAll } from "./jobs/derived";
@@ -61,7 +61,7 @@ app.get("/sources", async (c) => {
   const KIND: Record<string, string> = { health_auto_export: "Health Auto Export", manual: "文件导入", quick_entry: "手动记录", coachchalk: "Coachchalk" };
   return c.html(page("数据源令牌", `<section class="card"><div class="card-head"><div><h2>已有数据源</h2><p>每个数据源有独立令牌，系统只保存哈希值</p></div></div>
 <ul class="list">${rows.map((s) => `<li><span class="ico">${icon(s.kind === "health_auto_export" ? "phone" : "file", 16)}</span><div><strong>${esc(s.name)}</strong>
-<span class="sub">${esc(KIND[s.kind] ?? s.kind)} · 最后收到 ${esc(s.last_seen_at?.slice(0, 16).replace("T", " ") ?? "—")} UTC</span></div>
+<span class="sub">${esc(KIND[s.kind] ?? s.kind)} · 最后收到 ${esc(localStamp(s.last_seen_at, c.env.LOCAL_TIME_ZONE))}</span></div>
 ${s.revoked_at ? '<span class="badge neutral">已停用</span>' : s.kind === "health_auto_export" ? `<form method="post" action="/sources/${esc(s.id)}/revoke"><button class="btn secondary sm">停用令牌</button></form>` : '<span class="badge success">使用中</span>'}</li>`).join("")
     || '<li><span></span><span class="muted">还没有数据源</span><span></span></li>'}</ul></section>
 <div class="notice info">${icon("info", 18)}<div><strong>第一次连接 iPhone？</strong><br><span class="small muted">用 <a href="/connect">连接 Apple Health</a> 向导，一键填好所有设置。这一页用于手动管理令牌。</span></div></div>
@@ -106,7 +106,7 @@ app.get("/import", async (c) => {
 <input type="file" name="file" accept="application/json,.json" required>
 <div class="actions" style="margin-top:12px"><button class="btn primary">上传</button><span class="hint">同一文件重复上传会被识别；重叠的时间段按「指标+时间+设备」去重，不会产生重复数据。</span></div></form>
 <section class="card"><div class="card-head"><div><h2>导入记录</h2></div></div>${imports.length ? `<ul class="list">${imports.map((b) => `<li><span class="ico">${icon("file", 16)}</span>
-<div><strong>${esc(b.received_at.slice(0, 16).replace("T", " "))} UTC</strong><span class="sub">${(b.bytes / 1024 / 1024).toFixed(1)} MB · 写入 ${b.records_upserted ?? "—"} 条</span></div>
+<div><strong>${esc(localStamp(b.received_at, c.env.LOCAL_TIME_ZONE))}</strong><span class="sub">${(b.bytes / 1024 / 1024).toFixed(1)} MB · 写入 ${b.records_upserted ?? "—"} 条</span></div>
 ${b.status === "processed" ? '<span class="badge success">完成</span>' : b.status === "failed" ? '<span class="badge danger">失败</span>' : '<span class="badge info">处理中</span>'}</li>`).join("")}</ul>` : '<p class="empty">还没有导入过文件</p>'}</section>
 <div class="notice">${icon("info", 18)}<div><strong>其他导入方式</strong><br><span class="small muted">健康报告 PDF、截图识别还没有实现，所以这里不提供上传入口。智能秤、血压计等设备只要写入 Apple Health，就会通过自动化同步过来。</span></div></div>`,
     { path: "/import", subtitle: "设置" }));

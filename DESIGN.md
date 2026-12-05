@@ -478,6 +478,9 @@ under `prefers-reduced-motion`.
   "Low balance alert".
 - Numbers carry their source in one line ("近 7 天 / 近 4 周周均").
 - Missing values are words: 未记录 / 无计划 / 数据不足 — never 0 or "—" alone.
+- Times are shown in the coach's own time zone (America/Vancouver), never as UTC. Store UTC; format at the edge.
+- A daily focus or recommendation starts with a verb and says what to do today ("今天示范以口述为主"), then why in
+  one line with its numbers. A finding without an action belongs on a detail page, not in the hero.
 - Every chart has a text summary (figcaption or aria-label) saying the same thing in words.
 - Percentages only over what is due (future items this week are not misses).
 - AI copy states it is a suggestion and names the confirm step: "AI 建议 · 确认后才会写入".
@@ -503,7 +506,12 @@ Defined in YAML above; behaviour notes:
   (median ± 1.4826×MAD, 28 days); series colours from the app layer.
 - **Empty states**: one dashed 44px row for an empty day; a full empty state only when the whole page is empty, with
   one primary action.
-- **Forms**: 40px inputs, `{colors.border-input}` outline, labels above, errors in danger with text.
+- **Forms**: 40px inputs, `{colors.border-input}` outline, labels above, errors in danger with text. Copy never
+  promises a save the UI does not do: if it says "点一下就保存", the tap saves. Every save answers with a visible
+  confirmation (inline "已保存" or a toast) in the place the coach is looking.
+- **Deltas** (a value against the coach's own baseline): colour follows whether the change is good for the goal, not
+  its size: success = better, warning = worse, neutral = no direction (e.g. teaching minutes) or within the baseline
+  band. Always with an arrow and the baseline value in words.
 
 ## Do's and Don'ts
 
@@ -528,8 +536,18 @@ Defined in YAML above; behaviour notes:
 ## Responsive Behavior
 
 Breakpoint 760px. Above: sidebar + content column. Below: bottom nav (5 items), page title moves into the top bar at
-18px, Board hero stacks plates beside the legend, grids collapse to one column, tables scroll inside `.table-wrap`,
+18px, the Board hero drops decorative 3D plates and shows status as one compact legend row (the first screen
+must show today's focus and the primary input), grids collapse to one column, tables scroll inside `.table-wrap`,
 cards use 14px radius and 14px 16px padding. No horizontal page scroll at 375px, ever.
+
+Phone stability (touch screens and ≤1023px):
+- Text fields (input, select, textarea) are at least 16px. iPhone Safari zooms the page into a smaller field and
+  leaves it zoomed, so the fixed bottom nav floats mid-screen and the page swims. Never fix this with
+  `maximum-scale` or `user-scalable=no` (blocks pinch zoom). Guarded by `tests/mobile-stability.test.mjs`.
+- Nothing the coach must tap may stay under the bottom nav: `html` carries `scroll-padding-bottom` of the nav
+  height + safe area, and a card that appears with a confirm button (assistant preview) scrolls its buttons above
+  the nav.
+- While the on-screen keyboard is up, the bottom nav steps aside (`html[data-keyboard]`) and returns when it closes.
 
 ## Agent Prompt Guide
 
@@ -622,8 +640,17 @@ them, follow the repo you are in.
 
 Revision 1 — 2026-12-02. First family-level DESIGN.md compiled from the three repos. No token values changed.
 
+Revision 3 — 2026-12-05. Voice: local time zone, verb-first daily focus. Components: honest save copy with visible
+confirmation; delta colour by direction. Responsive: phone Board hero without decorative plates. No token values
+changed.
+
+Revision 2 — 2026-12-03. Responsive Behavior: phone stability rules (16px text fields, nothing under the bottom nav,
+nav steps aside for the keyboard). No token values changed.
+
 ## Feedback Log
 
 | Date | App | Page | What was off | Fix (section / rev) |
 |---|---|---|---|---|
-| | | | | |
+| 2026-12-03 | Coachchalk | Today › assistant preview (iPhone PWA) | Confirm button hidden under the bottom nav; 15px textarea made iOS zoom the page, nav stuck mid-screen, page swam | Responsive Behavior › Phone stability / rev 2 |
+| 2026-12-03 | Coachchalk | Club court receipt page (/api/public/court) | Plain page off-brand (black button, no mark, no dark mode), Chinese and English mixed in one line ("1 片 court"), back-to-back times answered line by line | Shared public-page shell (lib/public-page.ts) used by every outside-facing page; page follows the request's language. No rule change: Components › Buttons and Voice already cover it |
+| 2026-12-05 | Coach Health | Today (iPhone 14 Pro, 393×852) | 3D status plates took ~350pt, check-in on screen 2–3; focus items were observations ("步数低于平常") not actions; "点一下就保存" needed a second tap and showed no confirmation; times shown in UTC; better sleep and fewer lessons coloured as warnings; chips/small buttons 32px | Voice / Components › Forms, Deltas / Responsive / rev 3 |
