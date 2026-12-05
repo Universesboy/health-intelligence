@@ -64,7 +64,7 @@ export function barChart(s: ChartSpec): string {
   const bw = Math.max(1.5, Math.min(14, slot * 0.68));
   const band = s.band ? `<rect x="${PAD.l}" width="${W - PAD.l - PAD.r}" y="${y(s.band.high).toFixed(1)}" height="${Math.max(1, y(s.band.low) - y(s.band.high)).toFixed(1)}" fill="var(--band)"/>` : "";
   const bars = pts.map((p) => `<rect x="${(x(p.date) - bw / 2).toFixed(1)}" y="${y(p.value).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0, y(lo) - y(p.value)).toFixed(1)}" rx="${Math.min(3, bw / 2).toFixed(1)}" fill="${s.color}"${hit(x(p.date), p.date, `${fmt(p.value, digits)} ${s.unit}`)}><title>${p.date} ${fmt(p.value, digits)} ${esc(s.unit)}</title></rect>`).join("");
-  const target = s.target != null ? `<line x1="${PAD.l}" x2="${W - PAD.r}" y1="${y(s.target).toFixed(1)}" y2="${y(s.target).toFixed(1)}" stroke="var(--color-brand)" stroke-dasharray="4 4"/>` : "";
+  const target = s.target != null ? `<line x1="${PAD.l}" x2="${W - PAD.r}" y1="${y(s.target).toFixed(1)}" y2="${y(s.target).toFixed(1)}" stroke="var(--color-brand-ink)" stroke-dasharray="4 4"/>` : "";
   return frame(h, s, `${axis(h, lo, hi, digits, s.from, s.to, x)}${band}${bars}${target}`, pts.length);
 }
 
@@ -89,7 +89,7 @@ export function trendChart(s: ChartSpec & { smooth?: number }): string {
   }
   const band = s.band ? `<rect x="${PAD.l}" width="${W - PAD.l - PAD.r}" y="${y(s.band.high).toFixed(1)}" height="${Math.max(1, y(s.band.low) - y(s.band.high)).toFixed(1)}" fill="var(--band)"/>` : "";
   const dots = pts.map((p) => `<circle cx="${x(p.date).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3" fill="var(--color-surface)" stroke="${s.color}" stroke-width="1.6"${hit(x(p.date), p.date, `${fmt(p.value, digits)} ${s.unit}`)}><title>${p.date} ${fmt(p.value, digits)} ${esc(s.unit)}</title></circle>`).join("");
-  const target = s.target != null ? `<line x1="${PAD.l}" x2="${W - PAD.r}" y1="${y(s.target).toFixed(1)}" y2="${y(s.target).toFixed(1)}" stroke="var(--color-brand)" stroke-dasharray="4 4"/><text x="${W - PAD.r}" y="${(y(s.target) - 5).toFixed(1)}" text-anchor="end">目标 ${fmt(s.target, digits)}</text>` : "";
+  const target = s.target != null ? `<line x1="${PAD.l}" x2="${W - PAD.r}" y1="${y(s.target).toFixed(1)}" y2="${y(s.target).toFixed(1)}" stroke="var(--color-brand-ink)" stroke-dasharray="4 4"/><text x="${W - PAD.r}" y="${(y(s.target) - 5).toFixed(1)}" text-anchor="end">目标 ${fmt(s.target, digits)}</text>` : "";
   const line = pts.length > 1 ? `<path d="${path}" fill="none" stroke="${s.color}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>` : "";
   return frame(h, s, `${axis(h, lo, hi, digits, s.from, s.to, x)}${band}${target}${line}${dots}`, pts.length);
 }
@@ -114,7 +114,7 @@ export function loadChart(rows: { date: string; coachingLoad: number | null; tra
     if (r.coachingLoad === null || r.trainingLoad === null) bars += `<circle cx="${x(r.date).toFixed(1)}" cy="${(y(0) - 3).toFixed(1)}" r="3" fill="var(--color-text-muted)"><title>${r.date} ${said}</title></circle>`;
     if (r.acute7 != null) { path += `${prev ? "L" : "M"}${x(r.date).toFixed(1)},${y(r.acute7).toFixed(1)}`; prev = true; } else prev = false;
   }
-  const line = path ? `<path d="${path}" fill="none" stroke="var(--color-brand)" stroke-width="2" stroke-linejoin="round"/>` : "";
+  const line = path ? `<path d="${path}" fill="none" stroke="var(--color-brand-ink)" stroke-width="2" stroke-linejoin="round"/>` : "";
   return `<svg class="chart wide"${pts.length ? ' tabindex="0"' : ""} viewBox="0 0 ${W} ${height}" role="img" aria-label="每日负荷，${pts.length} 天">${axis(height, lo, hi, 0, from, to, x, W)}${bars}${line}</svg>`;
 }
 
@@ -142,9 +142,9 @@ export function ring(percent: number, label: string): string {
   const r = 52; const c = 2 * Math.PI * r; const p = Math.max(0, Math.min(100, percent));
   return `<div class="ring" role="img" aria-label="${esc(label)} ${p}%"><svg viewBox="0 0 128 128" aria-hidden="true">
 <defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c8f169"/><stop offset="1" stop-color="#2f8f5b"/></linearGradient>
-<radialGradient id="rf" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#eef0e6"/></radialGradient></defs>
+<radialGradient id="rf" cx=".35" cy=".3" r=".8"><stop offset="0" style="stop-color:var(--ring-face-1)"/><stop offset="1" style="stop-color:var(--ring-face-2)"/></radialGradient></defs>
 <circle cx="64" cy="64" r="58" fill="url(#rf)" stroke="var(--color-border)"/>
-<circle cx="64" cy="64" r="${r}" fill="none" stroke="var(--color-surface-muted)" stroke-width="10"/>
+<circle cx="64" cy="64" r="${r}" fill="none" stroke="var(--ring-track)" stroke-width="10"/>
 <circle cx="64" cy="64" r="${r}" fill="none" stroke="url(#rg)" stroke-width="10" stroke-linecap="round" stroke-dasharray="${((p / 100) * c).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 64 64)"/></svg>
 <div class="center"><b>${p}</b><small>${esc(label)}</small></div></div>`;
 }
