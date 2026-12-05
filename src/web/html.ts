@@ -315,28 +315,36 @@ code{font-size:12px;word-break:break-all}
 export const SHELL_JS = String.raw`(()=>{
 for(const f of document.querySelectorAll("form[data-autosave]")){
   const out=f.querySelector("[data-save-state]");
-  let queue=Promise.resolve();let latest=0;const failed=new Set();
+  let queue=Promise.resolve();let latest=0;let stalled=false;const failed=new Set();
   const say=(text,error)=>{if(out){out.classList.toggle("error",Boolean(error));out.textContent=text;}};
   f.addEventListener("change",(e)=>{
     const t=e.target;
-    if(!(t instanceof HTMLInputElement)||!t.closest("[data-autosave-field]"))return;
+    if(stalled||!(t instanceof HTMLInputElement)||!t.closest("[data-autosave-field]"))return;
     const body=new URLSearchParams({local_date:f.elements.local_date.value,[t.name]:t.value});
     const id=++latest;say("保存中…");
     // One save at a time, in tap order, so the last tap is the value that is stored. A field whose save
     // failed stays reported until that field saves; the line only updates when the newest save is done.
+    // After a timeout the server may still finish that save, so later taps are not sent on their own
+    // (they could arrive first and be overwritten); the 保存 button sends the whole form instead.
     queue=queue.then(async()=>{
+      if(stalled)return;
+      const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),10000);
       let savedAt="";
       try{
-        const r=await fetch(f.action,{method:"POST",body,headers:{accept:"application/json"},credentials:"same-origin",signal:AbortSignal.timeout(10000)});
+        const r=await fetch(f.action,{method:"POST",body,headers:{accept:"application/json"},credentials:"same-origin",signal:ctrl.signal});
         if(!r.ok)throw new Error(String(r.status));
         savedAt=(await r.json()).savedAt;failed.delete(t.name);
-      }catch{failed.add(t.name);}
+      }catch(err){
+        if(ctrl.signal.aborted){stalled=true;say("网络较慢，不确定是否已保存，请点下面的「保存」",true);return;}
+        failed.add(t.name);
+      }finally{clearTimeout(timer);}
       if(id!==latest)return;
       if(failed.size)say("有一项没保存上，请点下面的「保存」",true);else say("已保存 "+savedAt);
     });
   });
 }
-window.addEventListener("pageshow",(e)=>{if(e.persisted)for(const x of document.querySelectorAll(".flash"))x.remove();});
+// Back/forward cache restores an old page (old banner, old save line): load it fresh instead.
+window.addEventListener("pageshow",(e)=>{if(e.persisted)location.reload();});
 const url=new URL(location.href);
 if(url.searchParams.has("saved")||url.searchParams.has("deleted")){url.searchParams.delete("saved");url.searchParams.delete("deleted");history.replaceState(null,"",url.pathname+url.search+url.hash);}
 const vv=window.visualViewport;
