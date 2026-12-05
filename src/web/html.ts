@@ -315,23 +315,33 @@ code{font-size:12px;word-break:break-all}
 export const SHELL_JS = String.raw`(()=>{
 for(const f of document.querySelectorAll("form[data-autosave]")){
   const out=f.querySelector("[data-save-state]");
-  f.addEventListener("change",async(e)=>{
+  let queue=Promise.resolve();let latest=0;
+  const say=(text,error)=>{if(out){out.classList.toggle("error",Boolean(error));out.textContent=text;}};
+  f.addEventListener("change",(e)=>{
     const t=e.target;
     if(!(t instanceof HTMLInputElement)||!t.closest("[data-autosave-field]"))return;
     const body=new URLSearchParams({local_date:f.elements.local_date.value,[t.name]:t.value});
-    if(out){out.classList.remove("error");out.textContent="保存中…";}
-    try{
-      const r=await fetch(f.action,{method:"POST",body,headers:{accept:"application/json"},credentials:"same-origin"});
-      if(!r.ok)throw new Error(String(r.status));
-      const j=await r.json();
-      if(out)out.textContent="已保存 "+j.savedAt;
-    }catch{
-      if(out){out.classList.add("error");out.textContent="没保存上，请点下面的「保存」";}
-    }
+    const id=++latest;say("保存中…");
+    // One save at a time, in tap order, so the last tap is the value that is stored.
+    queue=queue.then(async()=>{
+      try{
+        const r=await fetch(f.action,{method:"POST",body,headers:{accept:"application/json"},credentials:"same-origin"});
+        if(!r.ok)throw new Error(String(r.status));
+        const j=await r.json();
+        if(id===latest)say("已保存 "+j.savedAt);
+      }catch{say("没保存上，请点下面的「保存」",true);}
+    });
   });
 }
+const url=new URL(location.href);
+if(url.searchParams.has("saved")||url.searchParams.has("deleted")){url.searchParams.delete("saved");url.searchParams.delete("deleted");history.replaceState(null,"",url.pathname+url.search+url.hash);}
 const vv=window.visualViewport;
-if(vv){const root=document.documentElement;const on=()=>{root.toggleAttribute("data-keyboard",window.innerHeight-vv.height>150);};vv.addEventListener("resize",on);}
+if(vv){
+  const root=document.documentElement;
+  const typing=()=>{const a=document.activeElement;return a instanceof HTMLElement&&a.matches("input:not([type=radio]):not([type=checkbox]),textarea,select");};
+  const on=()=>{root.toggleAttribute("data-keyboard",typing()&&Math.abs(vv.scale-1)<0.01&&window.innerHeight-vv.height>150);};
+  vv.addEventListener("resize",on);document.addEventListener("focusin",on);document.addEventListener("focusout",()=>setTimeout(on,100));on();
+}
 })();`;
 
 type NavItem = { href: string; label: string; icon: IconName };

@@ -39,7 +39,7 @@ describe("check-in saves on tap", () => {
     expect(await get("/?saved=1")).toContain("已保存");
   });
   it("never redirects to another site", async () => {
-    for (const back of ["//evil.example/x", "/\\evil.example", "https://evil.example"]) {
+    for (const back of ["//evil.example/x", "/\\evil.example", "https://evil.example", "/\t/evil.example", "/\n/evil.example"]) {
       const res = await post("/checkin/quick", { local_date: today, readiness: "3", back });
       expect(res.headers.get("location")).toBe("/?saved=1");
     }
@@ -55,6 +55,7 @@ describe("check-in saves on tap", () => {
 describe("times are local, never UTC", () => {
   it("formats in the configured zone", () => {
     expect(localStamp("2026-07-01T03:30:00.000Z", tz, new Date("2026-08-01T00:00:00Z"))).toBe("06-30 20:30");
+    expect(localStamp("2025-12-05T18:00:00.000Z", tz, new Date("2026-12-05T18:00:00Z"))).toBe("2025-12-05 10:00");
     expect(localStamp(null, tz)).toBe("—");
   });
   for (const path of ["/", "/data", "/sources", "/import"]) {

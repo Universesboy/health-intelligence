@@ -64,10 +64,11 @@ export function localClock(utcIso: string | Date, timeZone: string): string {
   return `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
 }
 
-/** "MM-DD HH:mm" on the local wall clock; "今天 HH:mm" for today. Empty input -> "—". */
+/** "MM-DD HH:mm" on the local wall clock ("YYYY-MM-DD HH:mm" in another year, "今天 HH:mm" today). Empty -> "—". */
 export function localStamp(utcIso: string | null | undefined, timeZone: string, now = new Date()): string {
   if (!utcIso || Number.isNaN(Date.parse(utcIso))) return "—";
   const p = localParts(utcIso, timeZone);
-  const day = p.date === localDate(now, timeZone) ? "今天" : p.date.slice(5);
+  const nowDate = localDate(now, timeZone);
+  const day = p.date === nowDate ? "今天" : p.date.slice(0, 4) === nowDate.slice(0, 4) ? p.date.slice(5) : p.date;
   return `${day} ${localClock(utcIso, timeZone)}`;
 }

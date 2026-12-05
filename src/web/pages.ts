@@ -121,6 +121,15 @@ function scale(name: string, current: unknown, labels: string[], start = 1, lege
   }).join("")}</fieldset>`;
 }
 
+/** A path on this site to go back to, or null. Parsed as the browser would, so "//x", "/\\x" or tabs cannot leave the site. */
+export function sameSitePath(value: unknown, requestUrl: string): string | null {
+  if (typeof value !== "string" || !value.startsWith("/")) return null;
+  try {
+    const own = new URL(requestUrl).origin; const u = new URL(value, requestUrl);
+    return u.origin === own ? `${u.pathname}${u.search}` : null;
+  } catch { return null; }
+}
+
 /** One-line confirmation after a save or delete (the redirect carries ?saved=1 / ?deleted=1). */
 function flash(query: (k: string) => string | undefined) {
   const text = query("saved") ? "已保存。" : query("deleted") ? "已删除。" : "";
@@ -284,9 +293,7 @@ ${sayBox()}
     }
     await recomputeAll(c.env.DB, today);
     if ((c.req.header("accept") ?? "").includes("application/json")) return c.json({ ok: true, savedAt: localClock(new Date(), tz) });
-    // Only a path on this site ("/x", never "//other.site" or "/\\other.site").
-    const back = typeof form.back === "string" && /^\/(?![\/\\])/.test(form.back) ? form.back : "/?saved=1";
-    return c.redirect(back, 303);
+    return c.redirect(sameSitePath(form.back, c.req.url) ?? "/?saved=1", 303);
   });
 
   // ---------------- Log ----------------
