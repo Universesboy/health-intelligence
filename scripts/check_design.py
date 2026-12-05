@@ -28,9 +28,25 @@ for name, comp in d.get('components', {}).items():
     if bg.startswith('{colors.') and tx.startswith('{colors.'):
         b, t = d['colors'].get(bg[8:-1]), d['colors'].get(tx[8:-1])
         if b and t and ratio(b, t) < 4.5: warnings.append(f'{name}: contrast {ratio(b, t):.2f} < 4.5')
+# Dark theme: the same text pairs must still read (>= 4.5:1), and every dark token must name a light one.
+dark = d.get('colors', {}).get('dark', {})
+if dark:
+    full = {**{k: v for k, v in d['colors'].items() if isinstance(v, str)}, **dark}
+    for k in dark:
+        if k not in d['colors']: warnings.append(f'colors.dark.{k}: no light token of that name')
+    for t in ['ink', 'ink-secondary', 'ink-muted', 'ink-placeholder', 'success', 'warning', 'danger', 'info', 'ai']:
+        for bg in ['canvas', 'surface', 'surface-muted'] + ([t + '-soft'] if t + '-soft' in full else []):
+            if ratio(full[t], full[bg]) < 4.5: errors.append(f'dark: {t} on {bg} {ratio(full[t], full[bg]):.2f} < 4.5')
+    if 'on-danger' in full and ratio(full['on-danger'], full['danger']) < 4.5: errors.append('dark: on-danger on danger < 4.5')
+def has(group, key):
+    node = d.get(group, {})
+    for part in key.split('.'):
+        if not isinstance(node, dict) or part not in node: return False
+        node = node[part]
+    return True
 for ref in re.findall(r'\{((?:colors|typography|rounded|spacing|motion|components)\.[^}]+)\}', body):
     g, _, key = ref.partition('.')
-    if key not in d.get(g, {}): errors.append(f'body: broken ref {{{ref}}}')
+    if not has(g, key): errors.append(f'body: broken ref {{{ref}}}')
 order = ['Overview', 'Colors', 'Typography', 'Layout', 'Elevation & Depth', 'Shapes', 'Motion',
          'Voice & Content Strategy', 'Components', "Do's and Don'ts"]
 heads = re.findall(r'^## (.+)$', body, re.M)
@@ -38,5 +54,5 @@ pos = [heads.index(o) for o in order if o in heads]
 if pos != sorted(pos): warnings.append('section order differs from spec')
 for e in errors: print('ERROR  ', e)
 for w in warnings: print('WARNING', w)
-print(f'{len(errors)} errors, {len(warnings)} warnings, {len(d.get("colors", {}))} colours, {len(d.get("components", {}))} components')
+print(f'{len(errors)} errors, {len(warnings)} warnings, {len([v for v in d.get("colors", {}).values() if isinstance(v, str)])} colours, {len(dark)} dark, {len(d.get("components", {}))} components')
 sys.exit(1 if errors else 0)

@@ -534,7 +534,7 @@ ${card("recovery", `${icon("battery", 18)} 主观恢复`, "1 很差 – 5 满血
 </div>
 ${card("load", `${icon("whistle", 18)} 教学 + 训练负荷`, "柱 = 每日负荷（橙：教学时长×强度；青：训练时长×RPE），线 = 7 天平均。小圆点 = 当天有课但缺少强度",
   loadHas ? loadChart(load, from, today) : empty("还没有教学或训练数据。教学时长来自 Coachchalk 工时共享。"),
-  `<span><i style="background:var(--series-load)"></i>教学</span><span><i style="background:var(--series-recovery)"></i>训练</span><span><i style="background:var(--color-brand)"></i>7 天平均</span>`)}
+  `<span><i style="background:var(--series-load)"></i>教学</span><span><i style="background:var(--series-recovery)"></i>训练</span><span><i style="background:var(--color-brand-ink)"></i>7 天平均</span>`)}
 ${(series.resting_heart_rate?.length || series.hrv_sdnn?.length) ? card("heart", `${icon("heart", 18)} 静息心率`, "来自 Apple Watch",
   trendChart({ points: series.resting_heart_rate ?? [], from, to: today, color: "var(--series-body)", label: "静息心率", unit: "bpm", digits: 0, band: band("resting_heart_rate") }), stat("resting_heart_rate", 0, "bpm"))
   : `<div class="notice">${icon("watch", 18)}<div><strong>心率、HRV 与夜间心率需要可穿戴设备</strong><br><span class="muted small">iPhone 本身测不到。系统不会估算这些数值；佩戴 Apple Watch 后会自动出现在这里。</span></div></div>`}

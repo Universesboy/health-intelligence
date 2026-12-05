@@ -41,6 +41,7 @@ colors:
   danger-hover: "#95180f"
   danger-soft: "#fdecea"
   danger-border: "#f0bdb7"
+  on-danger: "#ffffff"           # text on a danger button
   info: "#1d5fa8"
   info-soft: "#e8f1fb"
   focus: "#1d5fa8"
@@ -66,6 +67,43 @@ colors:
   series-footwork: "#0f8f7a"
   series-physical: "#b86e0b"
   series-mental: "#a3477a"
+  # Dark theme (follows the phone's setting). Same roles, only the values that change; Chalk and the
+  # Board hero keep their colours. Checked by scripts/check_design.py (text pairs >= 4.5:1).
+  dark:
+    canvas: "#121915"
+    surface: "#1a231e"
+    surface-muted: "#212b25"
+    surface-hover: "#232e28"
+    border: "#2f3b34"
+    border-strong: "#45524b"
+    border-input: "#7f8c85"
+    ink: "#eceee4"
+    ink-secondary: "#c4ccc5"
+    ink-muted: "#a2ada6"
+    ink-placeholder: "#8f9a93"
+    primary: "#2b3c32"
+    primary-hover: "#354a3e"
+    primary-soft: "#26321c"
+    primary-border: "#4b6127"
+    on-danger: "#1a0f0d"
+    success: "#5fc98e"
+    success-soft: "#163021"
+    warning: "#f2b45a"
+    warning-soft: "#33260f"
+    danger: "#ff8f85"
+    danger-hover: "#ffb3ab"
+    danger-soft: "#3b1b18"
+    danger-border: "#6e2f29"
+    info: "#82b8f2"
+    info-soft: "#14273c"
+    focus: "#82b8f2"
+    ai: "#b9a2f2"
+    ai-soft: "#2a2241"
+    series-sleep: "#949bf2"
+    series-activity: "#5fc98e"
+    series-load: "#f2a94f"
+    series-body: "#74b4e4"
+    series-recovery: "#4fd2ba"
 
 typography:
   display-lg:
@@ -402,6 +440,20 @@ content takes normal colours. Purple is reserved for this meaning in all three a
 Series colours are for chart marks, legend swatches and pill text on their `-soft` tint. Several fall below 4.5:1 on
 white (load 3.98, recovery/footwork 4.02), so they are not used for running text.
 
+### Dark theme
+`colors.dark.*` holds the values that change when the phone is set to dark (`prefers-color-scheme: dark`); the app
+follows the system, with no separate switch. Paper becomes a near-black Board green (`{colors.dark.canvas}` #121915),
+cards `{colors.dark.surface}` #1a231e set apart by their hairline border rather than shadow, text is Paper-tinted
+(`{colors.dark.ink}` #eceee4, never pure white). Chalk and the Board hero keep their colours; the hero gets a
+`{colors.dark.border-strong}` hairline so it still reads as the page's one dark card. Status, AI and series colours are
+lifted so every text pair is at least 4.5:1 on canvas, surface and surface-muted, and on its own `-soft` tint.
+Where light uses Board as a text or line colour on a light surface (active nav, brand pills, chart target and mean
+lines, selected chips), dark uses Chalk `{colors.accent}` instead, and the primary button gets a
+`{colors.dark.primary-border}` hairline. Danger buttons put `{colors.dark.on-danger}` text on the lighter danger fill. Translucent bars (top bar, sidebar,
+phone nav) use the dark surface at the same opacity. Set `color-scheme: light dark` and the `theme-color` meta for
+both schemes, so form controls, scrollbars and the iOS status bar follow. Adopted first in Coach Health
+(2026-12-05); Coachchalk and Performance follow in their own PRs.
+
 ### Measured contrast (WCAG 2.x)
 
 | Foreground on background | Ratio | Allowed use |
@@ -626,8 +678,8 @@ them, follow the repo you are in.
 8. AI purple exists only in Performance; Coachchalk's assistant has no reserved AI colour yet → **adopt `--color-ai`**.
 9. `--text-3xl` (34px) exists only in Performance; Coachchalk uses `--color-class` #6b4fa8, close to AI purple
    #5b3fa8 → **watch for confusion if both appear on one page**.
-10. No dark theme is defined (`color-scheme: light` everywhere). The Board hero is the dark surface. A dark mode would
-    go under `colors.dark.*` per the spec; not planned.
+10. Dark theme defined in `colors.dark.*` (rev 3, see Colors › Dark theme). Coach Health uses it; Coachchalk and
+    Performance are still light-only.
 11. Tokens are hand-copied into three `:root` blocks. Long-term fix: generate `tokens.css` from this file with
     `npx @google/design.md export --format css-tailwind DESIGN.md` and import it in each repo.
 
@@ -644,7 +696,7 @@ Revision 1 — 2026-12-02. First family-level DESIGN.md compiled from the three 
 
 Revision 3 — 2026-12-05. Voice: local time zone, verb-first daily focus. Components: honest save copy with visible
 confirmation; delta colour by direction; charts readable by tap and keyboard. Responsive: phone Board hero without
-decorative plates. No token values changed.
+decorative plates. Colors: dark theme `colors.dark.*` following the system setting (light token values unchanged).
 
 Revision 2 — 2026-12-03. Responsive Behavior: phone stability rules (16px text fields, nothing under the bottom nav,
 nav steps aside for the keyboard). No token values changed.
@@ -655,5 +707,6 @@ nav steps aside for the keyboard). No token values changed.
 |---|---|---|---|---|
 | 2026-12-03 | Coachchalk | Today › assistant preview (iPhone PWA) | Confirm button hidden under the bottom nav; 15px textarea made iOS zoom the page, nav stuck mid-screen, page swam | Responsive Behavior › Phone stability / rev 2 |
 | 2026-12-03 | Coachchalk | Club court receipt page (/api/public/court) | Plain page off-brand (black button, no mark, no dark mode), Chinese and English mixed in one line ("1 片 court"), back-to-back times answered line by line | Shared public-page shell (lib/public-page.ts) used by every outside-facing page; page follows the request's language. No rule change: Components › Buttons and Voice already cover it |
+| 2026-12-05 | Coach Health | Whole app at night (iPhone, dark system setting) | Light-only pages glare during bedtime check-in and sleep review; Colin chose "follow the phone" on 2026-12-05 | Colors › Dark theme, `colors.dark.*` / rev 3 |
 | 2026-12-05 | Coach Health | Trends charts (iPhone) | Day values lived only in SVG `<title>` hover text, which iOS never shows; no way to read one day's number on the phone. Review: rest days (0 load) must be readable too, and pinch zoom must keep working over a chart | Components › Charts / rev 3 |
 | 2026-12-05 | Coach Health | Today (iPhone 14 Pro, 393×852) | 3D status plates took ~350pt, check-in on screen 2–3; focus items were observations ("步数低于平常") not actions; "点一下就保存" needed a second tap and showed no confirmation; times shown in UTC; better sleep and fewer lessons coloured as warnings; chips/small buttons 32px | Voice / Components › Forms, Deltas / Responsive / rev 3 |

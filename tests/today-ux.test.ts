@@ -126,3 +126,13 @@ describe("stylesheet and script are cached files", () => {
     expect(html).toMatch(/data-x="[\d.]+" data-d="\d{4}-\d{2}-\d{2}" data-t="[^"]+"/);
   });
 });
+
+describe("dark theme follows the phone", () => {
+  it("declares both schemes, a dark token block and a theme colour for each", async () => {
+    const html = await get("/");
+    expect(html).toContain('<meta name="theme-color" content="#121915" media="(prefers-color-scheme: dark)">');
+    expect(ASSETS.css.body).toContain("color-scheme:light dark");
+    const dark = ASSETS.css.body.slice(ASSETS.css.body.indexOf("@media (prefers-color-scheme:dark){:root{"));
+    for (const token of ["--color-bg:#121915", "--color-surface:#1a231e", "--color-text:#eceee4", "--color-brand-ink:#c8f169", "--color-on-danger:#1a0f0d"]) expect(dark).toContain(token);
+  });
+});
