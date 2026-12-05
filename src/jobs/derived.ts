@@ -23,64 +23,72 @@ const RECOMPUTE_DAYS = 10; // covers the 7-day window Health Auto Export re-send
 
 export async function recomputeDailyMetrics(db: D1Database, today: string, now: string, days = RECOMPUTE_DAYS) {
   const from = addDays(today, -days);
-  await db.prepare("DELETE FROM daily_metrics WHERE local_date >= ?").bind(from).run();
 
-  // Cumulative: sum per device label, then take the largest device total for the day.
-  // Conservative on purpose: if iPhone and Watch both report steps separately we never add them together.
-  await db.prepare(
-    `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
-     SELECT local_date, metric, MAX(total), unit, SUM(n), ? FROM (
-       SELECT local_date, metric, unit, COALESCE(source_label, '') AS src, SUM(value) AS total, COUNT(*) AS n
-       FROM observations WHERE local_date >= ? AND metric IN (${[...CUMULATIVE].map(() => "?").join(",")})
-       GROUP BY local_date, metric, unit, src
-     ) GROUP BY local_date, metric, unit`,
-  ).bind(now, from, ...CUMULATIVE).run();
-
-  await db.prepare(
-    `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
-     SELECT local_date, metric, AVG(value), unit, COUNT(*), ? FROM observations
-     WHERE local_date >= ? AND metric NOT IN (${[...CUMULATIVE].map(() => "?").join(",")})
-     GROUP BY local_date, metric, unit`,
-  ).bind(now, from, ...CUMULATIVE).run();
-
-  // Device sleep and self-reported sleep are kept as two separate metrics and never mixed.
-  await db.prepare(
-    `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
-     SELECT local_date, 'sleep_hours_device', MAX(total_sleep_h), 'h', COUNT(*), ? FROM sleep_sessions
-     WHERE local_date >= ? AND provenance = 'device_measured' AND total_sleep_h IS NOT NULL GROUP BY local_date`,
-  ).bind(now, from).run();
-
+  // Self-reported sleep and check-in scores are worked out in code first; everything below is then
+  // written in ONE batch (one D1 transaction). Deleting and re-inserting in separate statements let
+  // a concurrent recompute (hourly job, ingest queue, a save) hit the primary key or show empty days.
   const checkins = await db.prepare(
     `SELECT local_date, bedtime_local, waketime_local, sleep_hours_self, readiness, energy, fatigue, sleep_quality
      FROM daily_checkins WHERE local_date >= ?`,
   ).bind(from).all<Record<string, string | number | null> & { local_date: string }>();
-  const selfSleep: D1PreparedStatement[] = [];
-  const insert = (day: string, metric: string, value: number, unit: string) => selfSleep.push(db.prepare(
-    "INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at) VALUES (?, ?, ?, ?, 1, ?)",
-  ).bind(day, metric, value, unit, now));
+  const selfRows: [string, string, number, string][] = [];
   for (const c of checkins.results ?? []) {
     const bed = typeof c.bedtime_local === "string" ? c.bedtime_local : null;
     const wake = typeof c.waketime_local === "string" ? c.waketime_local : null;
     // Clock times win over a stated duration; both are self-reported and never mixed with device sleep.
     const h = bed && wake ? hoursBetweenClock(bed, wake) : typeof c.sleep_hours_self === "number" ? c.sleep_hours_self : null;
-    if (h !== null && h > 0 && h <= 16) insert(c.local_date, "sleep_hours_self", h, "h");
-    for (const k of CHECKIN_SCORES) if (typeof c[k] === "number") insert(c.local_date, k, c[k] as number, "score");
+    if (h !== null && h > 0 && h <= 16) selfRows.push([c.local_date, "sleep_hours_self", h, "h"]);
+    for (const k of CHECKIN_SCORES) if (typeof c[k] === "number") selfRows.push([c.local_date, k, c[k] as number, "score"]);
   }
-  await db.prepare(
+
+  const cumulative = [...CUMULATIVE];
+  const marks = cumulative.map(() => "?").join(",");
+  const statements: D1PreparedStatement[] = [
+    db.prepare("DELETE FROM daily_metrics WHERE local_date >= ?").bind(from),
+    // Cumulative: sum per device label, then take the largest device total for the day.
+    // Conservative on purpose: if iPhone and Watch both report steps separately we never add them together.
+    db.prepare(
+      `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
+       SELECT local_date, metric, MAX(total), unit, SUM(n), ? FROM (
+         SELECT local_date, metric, unit, COALESCE(source_label, '') AS src, SUM(value) AS total, COUNT(*) AS n
+         FROM observations WHERE local_date >= ? AND metric IN (${marks})
+         GROUP BY local_date, metric, unit, src
+       ) GROUP BY local_date, metric, unit`,
+    ).bind(now, from, ...cumulative),
+    db.prepare(
+      `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
+       SELECT local_date, metric, AVG(value), unit, COUNT(*), ? FROM observations
+       WHERE local_date >= ? AND metric NOT IN (${marks})
+       GROUP BY local_date, metric, unit`,
+    ).bind(now, from, ...cumulative),
+    // Device sleep and self-reported sleep are kept as two separate metrics and never mixed.
+    db.prepare(
+      `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
+       SELECT local_date, 'sleep_hours_device', MAX(total_sleep_h), 'h', COUNT(*), ? FROM sleep_sessions
+       WHERE local_date >= ? AND provenance = 'device_measured' AND total_sleep_h IS NOT NULL GROUP BY local_date`,
+    ).bind(now, from),
+    db.prepare(
+      `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
+       SELECT local_date, 'meals_logged', COUNT(*), 'count', COUNT(*), ? FROM meals WHERE local_date >= ? GROUP BY local_date`,
+    ).bind(now, from),
+    db.prepare(
+      `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
+       SELECT local_date, 'coaching_minutes', teaching_min, 'min', lessons, ? FROM work_daily
+       WHERE local_date >= ? AND teaching_min > 0`,
+    ).bind(now, from),
+    db.prepare(
+      `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
+       SELECT local_date, 'work_total_minutes', total_min, 'min', 1, ? FROM work_daily
+       WHERE local_date >= ? AND total_min > 0`,
+    ).bind(now, from),
+  ];
+  // One statement for all check-in rows, however many days an import reaches back.
+  if (selfRows.length) statements.push(db.prepare(
     `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
-     SELECT local_date, 'meals_logged', COUNT(*), 'count', COUNT(*), ? FROM meals WHERE local_date >= ? GROUP BY local_date`,
-  ).bind(now, from).run();
-  await db.prepare(
-    `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
-     SELECT local_date, 'coaching_minutes', teaching_min, 'min', lessons, ? FROM work_daily
-     WHERE local_date >= ? AND teaching_min > 0`,
-  ).bind(now, from).run();
-  await db.prepare(
-    `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
-     SELECT local_date, 'work_total_minutes', total_min, 'min', 1, ? FROM work_daily
-     WHERE local_date >= ? AND total_min > 0`,
-  ).bind(now, from).run();
-  if (selfSleep.length) await db.batch(selfSleep);
+     SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), 1, ?
+     FROM json_each(?)`,
+  ).bind(now, JSON.stringify(selfRows)));
+  await db.batch(statements);
 }
 
 export async function recomputeBaselines(db: D1Database, today: string, now: string) {

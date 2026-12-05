@@ -57,6 +57,14 @@ function clock(value: unknown): string | null {
 }
 const list = (v: unknown) => (Array.isArray(v) ? v : v === undefined ? [] : [v]).filter((x): x is string => typeof x === "string");
 
+/** A saved analysis; a row that no longer parses is skipped instead of breaking the page. */
+export function parseSnapshot(payload: string): { focus: Finding[]; changes: Finding[] } | null {
+  try {
+    const p = JSON.parse(payload) as { focus?: unknown; changes?: unknown };
+    return Array.isArray(p.focus) && Array.isArray(p.changes) ? { focus: p.focus as Finding[], changes: p.changes as Finding[] } : null;
+  } catch { return null; }
+}
+
 function findingItem(f: Finding, dark = false) {
   const a = AREA[f.area] ?? AREA.data!;
   if (dark) return `<li class="focus-item ${f.tone}"><span class="dot">${icon(f.tone === "alert" ? "alert" : a.icon, 16)}</span><div><strong>${esc(f.title)}</strong><span>${esc(f.detail)}</span></div></li>`;
@@ -508,7 +516,7 @@ ${block("可能的关联", "近 60 天，至少 21 天配对数据", report.link
 </div>
 ${block("数据质量", "缺失、异常、来源不一致", report.quality, "没有发现数据问题。")}
 <section class="card"><div class="card-head"><div><h2>分析历史</h2><p>只在结论发生变化的日子保存一份，不会每天重复生成报告</p></div></div>
-${history.length ? history.map((h) => { const p = JSON.parse(h.payload) as { focus: Finding[]; changes: Finding[] };
+${history.length ? history.map((h) => { const p = parseSnapshot(h.payload); if (!p) return "";
   return `<details class="more" style="margin-top:0"><summary>${esc(h.local_date)} · ${p.focus.length} 条重点 · ${p.changes.length} 条变化</summary><ul class="list">${[...p.focus, ...p.changes].map((f) => findingItem(f)).join("")}</ul></details>`; }).join("")
   : '<p class="empty">还没有历史记录。</p>'}</section>`, { path: "/insights", subtitle: "Health Intelligence" }));
   });

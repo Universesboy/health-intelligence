@@ -15,7 +15,7 @@ Colin 的个人长期健康系统。Phase 1：健康数据底座。
 - **数据**：按目标动态加权的“可分析程度”，每项分析说明现在能做什么、缺什么、能否自动获取，以及当前目标下可以不收集的数据；数据来源目录如实标注“已连接 / 需要设备 / 规划中 / 不适用”。
 - **档案与目标**：所有字段可选；目标历史保留。导入历史、导出全部数据、按来源删除。
 
-本地预览（合成数据，不需要 Cloudflare 账号）：`npx tsx scripts/preview.ts`，打开 http://localhost:8788。设计规范见 [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)，与 Coachchalk 的连接与授权规划见 [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)。
+本地预览（合成数据，不需要 Cloudflare 账号）：`npm run preview`（空数据：`npm run preview -- --empty`），打开 http://localhost:8788。设计规范见 [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)，与 Coachchalk 的连接与授权规划见 [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)。
 
 还没有做：饮食拍照识别、健康报告/截图识别、提醒推送、与教练共享。
 
