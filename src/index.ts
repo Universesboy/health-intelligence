@@ -32,7 +32,8 @@ registerBrandRoutes(app);
 app.post("/ingest/hae", requireSourceToken, async (c) => {
   const declared = Number(c.req.header("content-length") ?? 0);
   if (declared > MAX_PAYLOAD_BYTES) return c.json({ error: "payload_too_large" }, 413);
-  const body = await readCapped(c.req.raw.body);
+  let body: Uint8Array | null;
+  try { body = await readCapped(c.req.raw.body); } catch { return c.json({ error: "body_read_failed" }, 400); } // upload cut off
   if (!body) return c.json({ error: "payload_too_large" }, 413);
   if (!body.byteLength) return c.json({ error: "empty_body" }, 400);
   const result = await acceptPayload(c.env, c.get("sourceId"), body);

@@ -19,13 +19,15 @@ export const MAX_PAYLOAD_BYTES = MAX_PAYLOAD_MB * 1024 * 1024;
 export async function readCapped(body: ReadableStream<Uint8Array> | null, limit = MAX_PAYLOAD_BYTES): Promise<Uint8Array | null> {
   if (!body) return new Uint8Array(0);
   const reader = body.getReader(); const chunks: Uint8Array[] = []; let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) { await reader.cancel(); return null; }
-    chunks.push(value);
-  }
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) { await reader.cancel().catch(() => undefined); return null; }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
   const out = new Uint8Array(size); let at = 0;
   for (const ch of chunks) { out.set(ch, at); at += ch.byteLength; }
   return out;
@@ -72,14 +74,14 @@ export async function processBatch(env: Env, batchId: string) {
     .bind(batchId).first<{ id: string; source_id: string; r2_key: string; status: string }>();
   if (!batch || batch.status === "processed") return;
   const now = new Date().toISOString();
-  const object = await env.RAW.head(batch.r2_key);
-  if (object && object.size > MAX_PAYLOAD_BYTES + 64) {
-    // Accepted under the old 50 MB limit: parsing it would run the isolate out of memory on every retry.
-    await env.DB.prepare("UPDATE ingest_batches SET status = 'failed', processed_at = ?, error = 'too_large' WHERE id = ?").bind(now, batchId).run();
-    console.log(JSON.stringify({ event: "batch_failed", batchId, reason: "too_large" }));
-    return;
-  }
   try {
+    const head = await env.RAW.head(batch.r2_key);
+    if (head && head.size > MAX_PAYLOAD_BYTES + 64) {
+      // Accepted under the old 50 MB limit: parsing it would run the isolate out of memory on every retry.
+      await env.DB.prepare("UPDATE ingest_batches SET status = 'failed', processed_at = ?, error = 'too_large' WHERE id = ?").bind(now, batchId).run();
+      console.log(JSON.stringify({ event: "batch_failed", batchId, reason: "too_large" }));
+      return;
+    }
     const object = await env.RAW.get(batch.r2_key);
     if (!object) throw new Error("raw_object_missing");
     const plain = await decryptBytes(new Uint8Array(await object.arrayBuffer()), env.RAW_ENCRYPTION_KEY);

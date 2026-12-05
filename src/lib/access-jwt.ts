@@ -3,6 +3,7 @@
 
 type Jwk = JsonWebKey & { kid?: string };
 let jwksCache: { url: string; keys: Jwk[]; fetchedAt: number } | null = null;
+let lastAttempt = 0; // any fetch of the keys, successful or not (limits refetches for unknown kids)
 
 function base64UrlBytes(value: string) {
   const padded = value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
@@ -16,11 +17,18 @@ function base64UrlJson<T>(value: string): T {
 async function accessKeys(teamDomain: string, forceRefresh = false) {
   const url = `https://${teamDomain}/cdn-cgi/access/certs`;
   if (!forceRefresh && jwksCache?.url === url && Date.now() - jwksCache.fetchedAt < 60 * 60_000) return jwksCache.keys;
-  const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-  if (!response.ok) throw new Error("Cloudflare Access signing keys are unavailable.");
-  const body = (await response.json()) as { keys?: Jwk[] };
-  jwksCache = { url, keys: body.keys ?? [], fetchedAt: Date.now() };
-  return jwksCache.keys;
+  lastAttempt = Date.now();
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) throw new Error("Cloudflare Access signing keys are unavailable.");
+    const body = (await response.json()) as { keys?: Jwk[] };
+    jwksCache = { url, keys: body.keys ?? [], fetchedAt: Date.now() };
+    return jwksCache.keys;
+  } catch (error) {
+    // Keys we already have stay valid while the endpoint is down; only a cold start has nothing to use.
+    if (jwksCache?.url === url) return jwksCache.keys;
+    throw error;
+  }
 }
 
 /** Verifies the Cloudflare Access application token (RS256) before trusting any identity claim. */
@@ -35,8 +43,8 @@ export async function verifyAccessJwt(token: string, teamDomain: string, audienc
   let key: Jwk | undefined;
   try {
     key = (await accessKeys(teamDomain)).find((candidate) => candidate.kid === header.kid);
-    // Refetch for an unknown kid (key rotation), at most once a minute so made-up kids can't force a fetch per request.
-    if (!key && (!jwksCache || Date.now() - jwksCache.fetchedAt > 60_000)) key = (await accessKeys(teamDomain, true)).find((candidate) => candidate.kid === header.kid);
+    // Refetch for an unknown kid (key rotation), at most every 10 s so made-up kids can't force a fetch per request.
+    if (!key && Date.now() - lastAttempt > 10_000) key = (await accessKeys(teamDomain, true)).find((candidate) => candidate.kid === header.kid);
   } catch { return null; } // signing keys unreachable: treat as not signed in rather than a 500
   if (!key) return null;
   const cryptoKey = await crypto.subtle.importKey("jwk", key, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);

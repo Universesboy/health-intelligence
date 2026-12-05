@@ -130,6 +130,32 @@ describe("Access token parsing never crashes", () => {
   });
 });
 
+describe("Access signing keys", () => {
+  it("keys already fetched keep working while the certs endpoint is down", async () => {
+    const { verifyAccessJwt } = await import("../src/lib/access-jwt");
+    const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    const pair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
+    const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid: "k3" };
+    const sign = async (claims: object) => {
+      const head = b64({ alg: "RS256", kid: "k3" }); const body = b64(claims);
+      const sig = Buffer.from(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(`${head}.${body}`))).toString("base64url");
+      return `${head}.${body}.${sig}`;
+    };
+    const now = Date.now();
+    const token = await sign({ aud: "aud", iss: "https://team3.example", exp: Math.floor(now / 1000) + 600, sub: "u", email: "A@B.C" });
+    const realFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => new Response(JSON.stringify({ keys: [jwk] }))) as typeof fetch;
+      expect(await verifyAccessJwt(token, "team3.example", "aud", now)).toEqual({ userId: "u", email: "a@b.c" });
+      globalThis.fetch = (async () => { throw new Error("down"); }) as typeof fetch;
+      const later = await sign({ aud: "aud", iss: "https://team3.example", exp: Math.floor(now / 1000) + 600, sub: "u", email: "a@b.c" });
+      expect(await verifyAccessJwt(later, "team3.example", "aud", now)).not.toBeNull();
+      const stringExp = await sign({ aud: "aud", iss: "https://team3.example", exp: "never", sub: "u", email: "a@b.c" });
+      expect(await verifyAccessJwt(stringExp, "team3.example", "aud", now)).toBeNull();
+    } finally { globalThis.fetch = realFetch; }
+  });
+});
+
 describe("history import size", () => {
   const upload = (bytes: number, headers: Record<string, string> = {}) => {
     const form = new FormData(); form.set("file", new File([new Uint8Array(bytes)], "export.json", { type: "application/json" }));
