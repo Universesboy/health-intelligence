@@ -40,6 +40,8 @@ export interface Context {
   usualBedLocal?: string | null;
   /** Whether today's recovery feeling (readiness) has been logged. Unknown -> no prompt. */
   readinessLoggedToday?: boolean;
+  /** Teaching intensity already tapped today (check-in). */
+  intensityLoggedToday?: boolean;
 }
 
 export interface Report {
@@ -154,11 +156,11 @@ export function buildReport(ctx: Context, wakeClocks: string[] = []): Report {
   const changes: Finding[] = []; const links: Finding[] = []; const quality: Finding[] = []; const focus: Finding[] = [];
 
   // ---------- Trends ----------
-  let compared = false; // at least one metric had enough data to compare with your usual range
+  let comparedCount = 0; // metrics with enough history to compare with your usual range
   for (const [metric, spec] of Object.entries(DIRECTION)) {
     const c = compareRecent(s[metric], today);
     if (!c) continue;
-    compared = true;
+    comparedCount++;
     const delta = c.recent - c.baseline;
     if (Math.abs(delta) < Math.max(spec.minDelta, c.spread)) continue;
     const up = delta > 0;
@@ -200,6 +202,9 @@ export function buildReport(ctx: Context, wakeClocks: string[] = []): Report {
   // ---------- Load (acute:chronic) ----------
   const todayRow = ctx.load.find((d) => d.date === today); // only today's row may be called "today"
   const todayLoad = todayRow ?? ctx.load[ctx.load.length - 1]; // the 7-day/4-week ratio may use the latest row
+  // Today's teaching comes from work_daily (same as the hero); daily_load can lag behind a sync.
+  const teachingToday = ctx.teachingMinToday ?? todayRow?.coachingMinutes ?? 0;
+  const intensityMissing = teachingToday > 0 && !(ctx.intensityLoggedToday ?? todayRow?.coachingLoad != null);
   let ratio: number | null = null;
   if (todayLoad?.acute7 != null && todayLoad.chronic28 != null && todayLoad.chronic28 > 0) {
     ratio = todayLoad.acute7 / todayLoad.chronic28;
@@ -264,7 +269,7 @@ export function buildReport(ctx: Context, wakeClocks: string[] = []): Report {
       title: `iPhone 数据最后一次是 ${lastSteps}`,
       detail: "超过 2 天没有新的步数，Health Auto Export 自动化可能停了。打开 App 运行一次即可补齐最近 7 天。" });
   }
-  if (todayRow && todayRow.coachingMinutes > 0 && todayRow.coachingLoad === null) {
+  if (intensityMissing) {
     quality.push({ key: "intensity_missing", area: "load", tone: "neutral", confidence: "high",
       title: "今天的教学负荷缺少强度", detail: "教学时长已从 Coachchalk 自动获取，再点一下教学强度（1–10）就能计算负荷。" });
   }
@@ -313,29 +318,32 @@ export function buildReport(ctx: Context, wakeClocks: string[] = []): Report {
   for (const f of changes) if (focus.length < 3 && f.tone === "watch" && !focus.some((x) => x.area === f.area)) {
     const a = actionFor(f, ctx, wakeClocks, weightPerWeek); if (a) focus.push(a);
   }
-  if (!focus.length && todayRow && todayRow.coachingMinutes > 0 && todayRow.coachingLoad === null) {
+  if (!focus.length && intensityMissing) {
     focus.push({ key: "log_intensity", area: "load", tone: "neutral", confidence: "high",
-      title: "下课后点一下今天的教学强度", detail: `今天 Coachchalk 记了 ${fmt(todayRow.coachingMinutes, 0)} 分钟教学，有了强度（1–10）才能算出负荷。` });
+      title: "下课后点一下今天的教学强度", detail: `今天 Coachchalk 记了 ${fmt(teachingToday, 0)} 分钟教学，有了强度（1–10）才能算出负荷。` });
   }
   // "Keep going" items only on a day with nothing to watch: they would contradict a caution
   // (e.g. "train hard" next to short sleep or pain).
-  if (!focus.some((x) => x.tone === "watch" || x.tone === "alert")) {
+  if (!focus.some((x) => x.tone === "watch" || x.tone === "alert") && !changes.some((c) => c.tone === "watch")) {
     for (const f of changes) if (focus.length < 3 && f.tone === "good" && !focus.some((x) => x.key === f.key || x.area === f.area)) {
       const a = actionFor(f, ctx, wakeClocks, weightPerWeek); if (a) focus.push(a);
     }
   }
+  // "Everything is in your usual range" only when 2+ metrics were compared and none left its band.
+  const steady = comparedCount >= 2 && changes.every((c) => c.tone === "good" || (c.key === "weight_slope" && c.title === "体重基本稳定"));
+  const status = steady ? "各项指标都在你的平常范围内。" : comparedCount ? "有变化的指标见「洞察」页。" : "数据还不够和你的平常比较。";
   if (!focus.length) {
     // A normal day still gets one concrete thing, chosen from what the data can support.
     focus.push(ctx.readinessLoggedToday === false
       ? { key: "log_readiness", area: "recovery", tone: "neutral", confidence: "high",
           title: "点一下今天的恢复感受", detail: "每天一次，两周后就能和睡眠、教学量放在一起看关联。" }
       : teaching && teaching >= 120
-        ? { key: "keep_hydrated", area: "recovery", tone: "good", confidence: "medium",
+        ? { key: "keep_hydrated", area: "recovery", tone: steady ? "good" : "neutral", confidence: steady ? "medium" : "low",
             title: "课间补水，课后拉伸 10 分钟",
-            detail: `今天已经有 ${fmt(teaching, 0)} 分钟教学。` + (compared ? "各项指标都在你的平常范围内。" : "数据还不够和你的平常比较。") }
-        : { key: "keep_rhythm", area: "sleep", tone: compared ? "good" : "neutral", confidence: compared ? "medium" : "low",
+            detail: `今天已经有 ${fmt(teaching, 0)} 分钟教学。` + status }
+        : { key: "keep_rhythm", area: "sleep", tone: steady ? "good" : "neutral", confidence: steady ? "medium" : "low",
             title: ctx.usualBedLocal ? `今晚 ${ctx.usualBedLocal} 按时上床` : "今晚按平常的时间上床",
-            detail: compared ? "各项指标都在你的平常范围内，保持现在的节奏。" : "数据还不够和你的平常比较；规律作息是最先能做好的一件事。" });
+            detail: steady ? "各项指标都在你的平常范围内，保持现在的节奏。" : status + "规律作息是最先能做好的一件事。" });
   }
   return { focus: focus.slice(0, 3), changes, links, quality, engineVersion: ENGINE_VERSION };
 }

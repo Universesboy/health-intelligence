@@ -363,7 +363,8 @@ for(const f of document.querySelectorAll("form[data-autosave]")){
         const r=await fetch(f.action,{method:"POST",body,headers:{accept:"application/json"},credentials:"same-origin",signal:ctrl.signal});
         if(!r.ok)throw new Error(String(r.status));
         savedAt=(await r.json()).savedAt;failed.delete(t.name);
-        for(const done of document.querySelectorAll('[data-done-by="'+t.name+'"]'))done.remove();
+        for(const done of document.querySelectorAll('[data-done-by="'+t.name+'"]')){const list=done.parentElement;done.remove();
+          if(list&&!list.children.length){list.innerHTML='<li class="focus-item good"><div><strong>今天要做的都记好了</strong><span>保持今天的节奏就好。</span></div></li>';}}
       }catch(err){
         if(ctrl.signal.aborted){stalled=true;say("网络较慢，不确定是否已保存，请点下面的「保存」",true);return;}
         failed.add(t.name);

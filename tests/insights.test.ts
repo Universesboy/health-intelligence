@@ -106,6 +106,26 @@ describe("daily actions", () => {
     const now = buildReport({ ...base, series: {}, readinessLoggedToday: true, load: [{ date: today, acute7: null, chronic28: null, coachingMinutes: 90, coachingLoad: null }] });
     expect(now.focus[0]?.key).toBe("log_intensity");
   });
+  it("says 'all in your usual range' only when 2+ metrics were compared and none moved", () => {
+    const flat = { sleep_hours_device: daily(35, () => 7.5), steps: daily(35, () => 9000) };
+    expect(buildReport({ ...base, series: flat, readinessLoggedToday: true }).focus[0]?.detail).toContain("各项指标都在你的平常范围内");
+    const one = buildReport({ ...base, series: { coaching_minutes: daily(35, (i) => (i >= 28 ? 240 : 120)) }, readinessLoggedToday: true });
+    expect(one.focus[0]?.detail).not.toContain("各项指标都在");
+    expect(one.focus[0]?.tone).toBe("neutral");
+  });
+  it("the intensity reminder follows today's Coachchalk minutes, and stops once intensity is tapped", () => {
+    const r = buildReport({ ...base, series: {}, readinessLoggedToday: true, teachingMinToday: 120, load: [] });
+    expect(r.focus[0]?.key).toBe("log_intensity");
+    expect(r.focus[0]?.detail).toContain("120");
+    const done = buildReport({ ...base, series: {}, readinessLoggedToday: true, teachingMinToday: 120, intensityLoggedToday: true, load: [] });
+    expect(done.focus.some((f) => f.key === "log_intensity")).toBe(false);
+  });
+  it("an unaddressed watch trend also blocks 'keep going' advice", () => {
+    const r = buildReport({ ...base, goal: "weight", targetWeightKg: 68, series: {
+      body_mass: daily(28, (i) => (i < 20 ? 70 + i * 0.05 : null)), readiness: daily(35, (i) => (i >= 28 ? 4.5 : 3)) } });
+    expect(r.focus.some((f) => f.key === "weigh_in")).toBe(true);
+    expect(r.focus.every((f) => f.tone !== "good")).toBe(true);
+  });
   it("weight advice follows the direction of the target", () => {
     const rising = daily(28, (i) => 70 + i * 0.05); // moving away from a lower target
     const down = buildReport({ ...base, goal: "weight", targetWeightKg: 68, series: { body_mass: rising } });
