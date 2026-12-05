@@ -315,30 +315,34 @@ code{font-size:12px;word-break:break-all}
 export const SHELL_JS = String.raw`(()=>{
 for(const f of document.querySelectorAll("form[data-autosave]")){
   const out=f.querySelector("[data-save-state]");
-  let queue=Promise.resolve();let latest=0;
+  let queue=Promise.resolve();let latest=0;const failed=new Set();
   const say=(text,error)=>{if(out){out.classList.toggle("error",Boolean(error));out.textContent=text;}};
   f.addEventListener("change",(e)=>{
     const t=e.target;
     if(!(t instanceof HTMLInputElement)||!t.closest("[data-autosave-field]"))return;
     const body=new URLSearchParams({local_date:f.elements.local_date.value,[t.name]:t.value});
     const id=++latest;say("保存中…");
-    // One save at a time, in tap order, so the last tap is the value that is stored.
+    // One save at a time, in tap order, so the last tap is the value that is stored. A field whose save
+    // failed stays reported until that field saves; the line only updates when the newest save is done.
     queue=queue.then(async()=>{
+      let savedAt="";
       try{
-        const r=await fetch(f.action,{method:"POST",body,headers:{accept:"application/json"},credentials:"same-origin"});
+        const r=await fetch(f.action,{method:"POST",body,headers:{accept:"application/json"},credentials:"same-origin",signal:AbortSignal.timeout(10000)});
         if(!r.ok)throw new Error(String(r.status));
-        const j=await r.json();
-        if(id===latest)say("已保存 "+j.savedAt);
-      }catch{say("没保存上，请点下面的「保存」",true);}
+        savedAt=(await r.json()).savedAt;failed.delete(t.name);
+      }catch{failed.add(t.name);}
+      if(id!==latest)return;
+      if(failed.size)say("有一项没保存上，请点下面的「保存」",true);else say("已保存 "+savedAt);
     });
   });
 }
+window.addEventListener("pageshow",(e)=>{if(e.persisted)for(const x of document.querySelectorAll(".flash"))x.remove();});
 const url=new URL(location.href);
 if(url.searchParams.has("saved")||url.searchParams.has("deleted")){url.searchParams.delete("saved");url.searchParams.delete("deleted");history.replaceState(null,"",url.pathname+url.search+url.hash);}
 const vv=window.visualViewport;
 if(vv){
   const root=document.documentElement;
-  const typing=()=>{const a=document.activeElement;return a instanceof HTMLElement&&a.matches("input:not([type=radio]):not([type=checkbox]),textarea,select");};
+  const typing=()=>{const a=document.activeElement;return a instanceof HTMLElement&&a.matches("input:is(:not([type]),[type=text],[type=number],[type=search],[type=email],[type=tel],[type=url],[type=password]),textarea");};
   const on=()=>{root.toggleAttribute("data-keyboard",typing()&&Math.abs(vv.scale-1)<0.01&&window.innerHeight-vv.height>150);};
   vv.addEventListener("resize",on);document.addEventListener("focusin",on);document.addEventListener("focusout",()=>setTimeout(on,100));on();
 }

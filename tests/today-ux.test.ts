@@ -43,7 +43,7 @@ describe("check-in saves on tap", () => {
       const res = await post("/checkin/quick", { local_date: today, readiness: "3", back });
       expect(res.headers.get("location")).toBe("/?saved=1");
     }
-    expect((await post("/checkin/quick", { local_date: today, readiness: "3", back: "/trends" })).headers.get("location")).toBe("/trends");
+    expect((await post("/checkin/quick", { local_date: today, readiness: "3", back: "/trends#load" })).headers.get("location")).toBe("/trends#load");
   });
   it("the Today page marks the one-tap choices for autosave", async () => {
     const html = await get("/");

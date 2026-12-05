@@ -126,7 +126,7 @@ export function sameSitePath(value: unknown, requestUrl: string): string | null 
   if (typeof value !== "string" || !value.startsWith("/")) return null;
   try {
     const own = new URL(requestUrl).origin; const u = new URL(value, requestUrl);
-    return u.origin === own ? `${u.pathname}${u.search}` : null;
+    return u.origin === own ? `${u.pathname}${u.search}${u.hash}` : null;
   } catch { return null; }
 }
 
