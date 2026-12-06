@@ -109,6 +109,13 @@ describe("stylesheet and script are cached files", () => {
     expect(await js.text()).toBe(ASSETS.js.body);
     expect((await app.fetch(new Request("http://localhost/assets/evil.html"), env, ctx)).status).toBe(404);
   });
+  it("the shell script offers 有新版本，点击刷新 without reloading by itself", () => {
+    const js = ASSETS.js.body;
+    expect(() => new Function(js)).not.toThrow();
+    expect(js).toContain("update-bar");
+    expect(js).toContain("r.redirected");
+    expect(ASSETS.css.body).toContain(".update-bar{");
+  });
   it("the shell script carries the chart readout, and every load day (rest days too) can be read", () => {
     expect(ASSETS.js.body).toContain("chart-readout");
     const svg = loadChart([
