@@ -369,7 +369,7 @@ details.trouble ol{margin:10px 0 0;padding-left:20px;display:grid;gap:6px}detail
   display:flex;align-items:center;gap:8px;padding:6px 6px 6px 14px;border:1px solid var(--color-border-strong);border-radius:var(--radius-full);
   background:var(--color-surface);box-shadow:var(--shadow-lift);font-size:var(--text-sm);color:var(--color-text)}
 .update-bar[hidden]{display:none}
-.update-bar .btn{min-height:32px;padding:0 12px;font-size:var(--text-sm)}
+.update-bar .btn{min-height:36px;padding:0 12px;font-size:var(--text-sm)}
 .update-bar .btn.ghost{background:transparent;color:var(--color-text-secondary)}
 /* Dark theme details that tokens alone don't cover (kept last so they win). */
 @media (prefers-color-scheme:dark){
@@ -434,11 +434,13 @@ for(const f of document.querySelectorAll("form[data-autosave]")){
   const mine=files([...document.querySelectorAll('script[src^="/assets/"],link[href^="/assets/"]')].map((e)=>e.getAttribute("src")||e.getAttribute("href")));
   if(!mine)return;
   const editing=()=>{const a=document.activeElement;return a instanceof HTMLElement&&(a.isContentEditable||a.matches("textarea,input:is(:not([type]),[type=text],[type=number],[type=search],[type=email],[type=tel],[type=url],[type=password])"));};
-  const unsaved=()=>[...document.querySelectorAll("textarea,input:is(:not([type]),[type=text],[type=number],[type=email],[type=tel],[type=url])")]
-    .some((e)=>!e.readOnly&&!e.disabled&&e.value.trim()!==""&&e.value!==e.defaultValue&&e.offsetParent!==null);
+  // Changed from what the server sent (defaultValue); contenteditable text counts when not empty.
+  const unsaved=()=>[...document.querySelectorAll("textarea,input:is(:not([type]),[type=text],[type=number],[type=email],[type=tel],[type=url]),[contenteditable=true],[contenteditable='']")]
+    .some((e)=>e.offsetParent!==null&&("value" in e?!e.readOnly&&!e.disabled&&e.value.trim()!==""&&e.value!==e.defaultValue:(e.textContent||"").trim()!==""));
   let found=false,last=0,bar=null,snooze=0,blurTimer=0;
   const render=()=>{
-    if(!found||editing()){if(bar)bar.hidden=true;return;}
+    // Hidden while typing; back with a fresh question, since the text may have changed.
+    if(!found||editing()){if(bar){bar.hidden=true;resetText();}return;}
     if(!bar){
       bar=document.createElement("div");bar.className="update-bar";bar.setAttribute("role","status");
       bar.innerHTML='<span class="update-text">有新版本</span><button type="button" class="btn primary" data-go>点击刷新</button><button type="button" class="btn ghost" data-later>稍后</button>';
