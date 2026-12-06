@@ -364,6 +364,13 @@ details summary{cursor:pointer;font-weight:600;display:flex;align-items:center;g
 details.trouble ol{margin:10px 0 0;padding-left:20px;display:grid;gap:6px}details.trouble .field{margin-top:8px}
 .chart.wide text{font-size:13px}
 @media (max-width:760px){.chart.wide text{font-size:32px}}
+/* 有新版本，点击刷新: top of the screen, clear of the bottom nav; hidden while a text box has focus. */
+.update-bar{position:fixed;z-index:60;left:50%;top:calc(env(safe-area-inset-top) + 10px);transform:translateX(-50%);width:max-content;max-width:calc(100vw - 24px);
+  display:flex;align-items:center;gap:8px;padding:6px 6px 6px 14px;border:1px solid var(--color-border-strong);border-radius:var(--radius-full);
+  background:var(--color-surface);box-shadow:var(--shadow-lift);font-size:var(--text-sm);color:var(--color-text)}
+.update-bar[hidden]{display:none}
+.update-bar .btn{min-height:36px;padding:0 12px;font-size:var(--text-sm)}
+.update-bar .btn.ghost{background:transparent;color:var(--color-text-secondary)}
 /* Dark theme details that tokens alone don't cover (kept last so they win). */
 @media (prefers-color-scheme:dark){
   .btn.primary{box-shadow:0 0 0 1px var(--color-brand-border)}
@@ -418,6 +425,56 @@ for(const f of document.querySelectorAll("form[data-autosave]")){
     });
   });
 }
+// 有新版本，点击刷新: a home-screen app resumes the page it last showed, built by the old deploy. When the page comes
+// back into view (at most once a minute, and every 10 minutes while in view), the same address is fetched again and
+// its /assets/app-<hash> files compared with this page's. Never reloads by itself: the bar waits while a text box has
+// focus, and a tap asks again when typed text would be lost.
+(()=>{
+  const files=(list)=>[...new Set(list)].sort().join(" ");
+  const mine=files([...document.querySelectorAll('script[src^="/assets/"],link[href^="/assets/"]')].map((e)=>e.getAttribute("src")||e.getAttribute("href")));
+  if(!mine)return;
+  const editing=()=>{const a=document.activeElement;return a instanceof HTMLElement&&(a.isContentEditable||a.matches("textarea,input:is(:not([type]),[type=text],[type=number],[type=search],[type=email],[type=tel],[type=url],[type=password])"));};
+  // Changed from what the server sent (defaultValue); contenteditable text counts when not empty.
+  const unsaved=()=>[...document.querySelectorAll("textarea,input:is(:not([type]),[type=text],[type=number],[type=email],[type=tel],[type=url]),[contenteditable=true],[contenteditable='']")]
+    .some((e)=>e.offsetParent!==null&&("value" in e?!e.readOnly&&!e.disabled&&e.value.trim()!==""&&e.value!==e.defaultValue:(e.textContent||"").trim()!==""));
+  let found=false,last=0,bar=null,snooze=0,blurTimer=0;
+  const render=()=>{
+    // Hidden while typing; back with a fresh question, since the text may have changed.
+    if(!found||editing()){if(bar){bar.hidden=true;resetText();}return;}
+    if(!bar){
+      bar=document.createElement("div");bar.className="update-bar";bar.setAttribute("role","status");
+      bar.innerHTML='<span class="update-text">有新版本</span><button type="button" class="btn primary" data-go>点击刷新</button><button type="button" class="btn ghost" data-later>稍后</button>';
+      bar.addEventListener("click",(e)=>{
+        const b=e.target.closest("button");if(!b)return;
+        if(b.hasAttribute("data-later")){found=false;snooze=Date.now()+30*60000;bar.hidden=true;resetText();return;}
+        if(b.hasAttribute("data-sure")||!unsaved()){location.reload();return;}
+        bar.querySelector(".update-text").textContent="页面上还有没保存的文字，刷新会清掉";
+        b.textContent="仍然刷新";b.setAttribute("data-sure","");
+        bar.querySelector("[data-later]").textContent="先不刷新";
+      });
+      document.body.append(bar);
+    }
+    bar.hidden=false;
+  };
+  const resetText=()=>{if(!bar)return;bar.querySelector(".update-text").textContent="有新版本";const g=bar.querySelector("[data-go]");g.textContent="点击刷新";g.removeAttribute("data-sure");bar.querySelector("[data-later]").textContent="稍后";};
+  const check=async()=>{
+    if(found||document.visibilityState!=="visible"||!navigator.onLine||Date.now()-last<60000||Date.now()<snooze)return;
+    last=Date.now();
+    try{
+      const page=location.pathname+location.search;
+      const r=await fetch(page,{cache:"no-store",credentials:"same-origin",headers:{accept:"text/html"}});
+      // A redirect (signed out) lands on another page: not a new version.
+      if(!r.ok||r.redirected||!(r.headers.get("content-type")||"").includes("text/html"))return;
+      const theirs=files([...(await r.text()).matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m)=>m[1]));
+      if(theirs&&theirs!==mine){found=true;render();}
+    }catch{}
+  };
+  const onShow=()=>{void check();};
+  document.addEventListener("visibilitychange",onShow);window.addEventListener("focus",onShow);window.addEventListener("online",onShow);
+  setInterval(onShow,600000);
+  document.addEventListener("focusin",render);
+  document.addEventListener("focusout",()=>{clearTimeout(blurTimer);blurTimer=setTimeout(render,0);});
+})();
 // Back/forward cache restores an old page (old banner, old save line): load it fresh instead.
 window.addEventListener("pageshow",(e)=>{if(e.persisted)location.reload();});
 const url=new URL(location.href);
