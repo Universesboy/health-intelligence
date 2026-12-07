@@ -1,0 +1,134 @@
+# Production deploy to Cloudflare Workers (docs/SETUP.md「自动部署」).
+# Merging a PR into main ships it: checks → D1 bookmark (only when there are migrations) → migrations → deploy.
+# Colin adding colin-ok to a PR merges it and starts this workflow (colin-ok.yml). It can also be run by hand.
+# Needs repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (same as Coachchalk).
+# The D1 database, R2 bucket and queues already exist (docs/SETUP.md step 1); this workflow never creates them.
+# Worker secrets (RAW_ENCRYPTION_KEY, CF_ACCESS_*, COACHCHALK_WORKSPACE_ID, ...) live in Cloudflare and are not touched.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Never two deploys at once; a newer merge waits instead of cancelling a running migration. GitHub keeps only the
+# newest waiting run, which is fine: every run deploys main as it is then, so it includes everything merged before.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+# bash -eo pipefail: a failing wrangler command piped into tee fails the step instead of being hidden.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Check the Cloudflare token is set
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID under Settings → Secrets and variables → Actions (docs/SETUP.md)."
+            exit 1
+          fi
+
+      # Same checks as CI, so a merge that skipped CI can't ship a broken build.
+      - run: npm run typecheck
+      - run: npm test
+
+      # wrangler.jsonc carries a placeholder id; the real one is looked up by name. A missing database is an
+      # error, never a reason to create one: an empty new database behind the live site would look like data loss.
+      - name: Find the D1 database
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          id="$(npx wrangler d1 list --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const hit=JSON.parse(s).find(d=>d.name==="health");process.stdout.write(hit?hit.uuid:"")})')"
+          if [ -z "$id" ]; then
+            echo "::error::No D1 database named \"health\" in this Cloudflare account. Not deploying (docs/SETUP.md step 1)."
+            exit 1
+          fi
+          grep -q '00000000-0000-0000-0000-000000000000' wrangler.jsonc
+          sed -i "s/00000000-0000-0000-0000-000000000000/$id/" wrangler.jsonc
+
+      # Bundle with the real database id before touching the database: a failed build leaves production as it was.
+      - name: Build (dry run)
+        run: npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/bundle"
+
+      - name: List pending migrations
+        id: pending
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          out=$(npx wrangler d1 migrations list health --remote 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          if echo "$out" | grep -q "No migrations to apply"; then
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "pending=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # EXP-0008: never migrate without an undo point: the D1 Time Travel bookmark (30 days of point-in-time
+      # history; `wrangler d1 time-travel restore health --bookmark <bookmark>` takes seconds).
+      - name: Record the database undo point before migrating
+        if: steps.pending.outputs.pending == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx wrangler d1 time-travel info health --json | tee "$RUNNER_TEMP/bookmark.json"
+          bookmark=$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(j.bookmark||"")' "$RUNNER_TEMP/bookmark.json")
+          if [ -z "$bookmark" ]; then echo "::error::No Time Travel bookmark; not migrating without an undo point."; exit 1; fi
+          {
+            echo "### Database undo point before migrating"
+            echo "- Time Travel bookmark: \`${bookmark}\`"
+            echo "- Undo: \`npx wrangler d1 time-travel restore health --bookmark ${bookmark}\` (docs/SETUP.md)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Migrations land before the new code receives requests (they only add, EXP-0008).
+      - name: Apply migrations
+        if: steps.pending.outputs.pending == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler d1 migrations apply health --remote
+
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx wrangler deploy --message "${GITHUB_SHA::7} via ${GITHUB_EVENT_NAME}"
+          echo "### Deployed \`${GITHUB_SHA::7}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # Tell Colin on his phone whether it went live: a @mention on the PR(s) it shipped (deploy-notify.yml, the same
+  # file as athlete-performance and time-pilot; copy it as-is).
+  notify:
+    needs: [deploy]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write  # comment on the PR
+      issues: write         # comment on the 上线通知 issue
+    uses: ./.github/workflows/deploy-notify.yml
+    with:
+      result: ${{ needs.deploy.result == 'success' && 'success' || 'failure' }}
+      site: https://health.coachchalk.com
