@@ -14,6 +14,9 @@ src/web/sharing.ts             # 打开/关闭共享的开关（同源检查）
 # 数据库：迁移上线后难以撤回（EXP-0008）
 migrations/                    # D1 迁移 SQL
 src/db/schema.ts               # 表结构定义
+@additive-sql migrations/*.sql   # 例外：本 PR 新增、且只加表/加列/加索引的迁移自动放行（规则见 sensitive-paths.yml）
+@with-additive-sql migrations/meta/*   # 有迁移按上一行放行、且没有迁移被拦下时，drizzle 的记录文件跟着放行
+@with-additive-sql-addonly src/db/schema.ts   # 另外要求只加行：改已有列的定义仍等 Colin
 
 # 部署与 CI
 wrangler.jsonc                 # 绑定、队列、定时任务、跨服务绑定

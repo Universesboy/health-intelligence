@@ -14,7 +14,9 @@ permissions:
   issues: write
 
 concurrency:
-  group: sensitive-paths-${{ github.event.pull_request.number }}
+  # One group per kind of event: a colin-ok label (or the gate's own label edits) must never cancel or replace the
+  # run for a push, or colin-ok wouldn't be removed for a commit Colin never saw.
+  group: sensitive-paths-${{ github.event.pull_request.number }}-${{ github.event.action }}
   cancel-in-progress: true
 
 jobs:
@@ -35,7 +37,7 @@ jobs:
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         shell: python3 {0}
         run: |
-          import fnmatch, json, os, subprocess, sys
+          import fnmatch, json, os, re, subprocess, sys
 
           def sh(*args):
               return subprocess.run(args, capture_output=True, text=True)
@@ -51,8 +53,118 @@ jobs:
           def match(path, pat):
               return path.startswith(pat) if pat.endswith("/") else fnmatch.fnmatch(path, pat)
 
-          files = [f for f in sh("git", "diff", "-z", "--name-only", f"{base}...{head}").stdout.split("\0") if f]
-          hits = sorted({f for f in files if any(match(f, p) for p in patterns)})
+          # 「@additive-sql <glob>」：匹配的迁移文件如果是本 PR 新增的、且只加表 / 加列 / 加索引，就不算敏感改动。
+          # 这类迁移撤得回（Deploy 在迁移前会记还原点），所以不用等 Colin。其余情况一律照旧算敏感：
+          # 改或删已有迁移、DROP / DELETE / UPDATE / INSERT / 改名 / 触发器 / 任何看不懂的语句。
+          # 「@with-additive-sql <glob>」：跟着迁移一起变的记录文件（drizzle 的 meta）。它们自己改不了数据库，
+          # 所以当本 PR 至少有一个迁移按上面的规则放行、且没有任何迁移被拦下时，新增或修改它们一起放行。
+          # 「@with-additive-sql-addonly <glob>」：同样的条件，另外要求这个文件只加行、不改不删已有的行
+          # （表结构定义：加表加列是纯新增；改已有列的映射会改变程序读写哪一列，仍然要 Colin 看）。
+          def directive(name):
+              return [p.split(None, 1)[1].strip() for p in patterns if p.split(None, 1)[0] == name and len(p.split(None, 1)) == 2]
+
+          additive_globs = directive("@additive-sql")
+          companion_globs = directive("@with-additive-sql")
+          addonly_globs = directive("@with-additive-sql-addonly")
+
+          def gmatch(path, glob):
+              """和 fnmatch 一样，但 * 不跨目录：migrations/*.sql 不认 migrations/meta/x.sql。"""
+              return path.count("/") == glob.count("/") and fnmatch.fnmatch(path, glob)
+          patterns = [p for p in patterns if not p.startswith("@")]
+
+          ADDITIVE = re.compile(
+              r"(CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?\S+\s*\("
+              r"|CREATE\s+(UNIQUE\s+)?INDEX\s+(IF\s+NOT\s+EXISTS\s+)?\S+\s+ON\s"
+              r"|ALTER\s+TABLE\s+\S+\s+ADD\s)",
+              re.I,
+          )
+
+          def statements(sql):
+              """按分号切成语句，去掉注释；字符串和引号里的分号、注释符号不算。引号没闭合返回 None。"""
+              out, cur, i, n = [], [], 0, len(sql)
+              while i < n:
+                  c = sql[i]
+                  if c in "'\"`":
+                      j = i + 1
+                      while True:
+                          j = sql.find(c, j)
+                          if j < 0:
+                              return None
+                          if sql[j + 1 : j + 2] == c:
+                              j += 2
+                              continue
+                          break
+                      cur.append(sql[i : j + 1])
+                      i = j + 1
+                  elif sql.startswith("--", i):
+                      j = sql.find("\n", i)
+                      i = n if j < 0 else j
+                  elif sql.startswith("/*", i):
+                      j = sql.find("*/", i + 2)
+                      if j < 0:
+                          return None
+                      cur.append(" ")
+                      i = j + 2
+                  elif c == ";":
+                      out.append("".join(cur).strip())
+                      cur = []
+                      i += 1
+                  else:
+                      cur.append(c)
+                      i += 1
+              out.append("".join(cur).strip())
+              return [s for s in out if s]
+
+          def additive_only(sql):
+              if "[" in sql:  # SQLite 的 [名字] 写法不在上面的切分规则里，能藏住分号和注释；drizzle 不会生成，直接拦
+                  return False
+              stmts = statements(sql)
+              return bool(stmts) and all(ADDITIVE.match(s) for s in stmts)
+
+          status = {}
+          parts = [x for x in sh("git", "diff", "-z", "--name-status", f"{base}...{head}").stdout.split("\0") if x]
+          i = 0
+          while i < len(parts):
+              code = parts[i]
+              if code[0] in "RC":  # 改名 / 复制：后面跟旧路径和新路径，两个都算改动
+                  status[parts[i + 1]] = status[parts[i + 2]] = code[0]
+                  i += 3
+              else:
+                  status[parts[i + 1]] = code[0]
+                  i += 2
+          files = sorted(status)
+
+          def regular_file(path):
+              """普通文件才看内容：符号链接的内容是它指向的路径，不是会被执行的 SQL。"""
+              return sh("git", "ls-tree", head, "--", path).stdout.startswith("100644 ")
+
+          def waived(path):
+              if status[path] != "A" or not any(gmatch(path, g) for g in additive_globs) or not regular_file(path):
+                  return False
+              blob = sh("git", "show", f"{head}:{path}")
+              return blob.returncode == 0 and additive_only(blob.stdout)
+
+          sensitive = sorted({f for f in files if any(match(f, p) for p in patterns)})
+          auto = [f for f in sensitive if waived(f)]
+          hits = [f for f in sensitive if f not in auto]
+
+          def only_adds_lines(path):
+              out = sh("git", "diff", "--numstat", f"{base}...{head}", "--", path).stdout.split()
+              return len(out) >= 2 and out[1] == "0"
+
+          def companion(path):
+              if status[path] not in "AM" or not regular_file(path):
+                  return False
+              if any(gmatch(path, g) for g in companion_globs):
+                  return True
+              return any(gmatch(path, g) for g in addonly_globs) and only_adds_lines(path)
+
+          # 迁移目录下任何没放行的文件（改旧迁移、删迁移、带 DROP 的新迁移）都会让跟随文件一起留下
+          migration_dirs = [g.rsplit("/", 1)[0] + "/" for g in additive_globs if "/" in g]
+          if auto and not any(f.startswith(d) and not companion(f) for f in hits for d in migration_dirs):
+              companions = [f for f in hits if companion(f)]
+              auto += companions
+              hits = [f for f in hits if f not in companions]
           labels = set(json.loads(os.environ["LABELS"]))
 
           def gh_or_fail(*args):
@@ -71,7 +183,9 @@ jobs:
           if not hits:
               if "needs-colin" in labels:
                   remove_label("needs-colin")
-              summary.write("没有改到敏感路径。\n")
+              summary.write("没有改到需要 Colin 确认的敏感路径。\n")
+              if auto:
+                  summary.write("\n只加表 / 加列 / 加索引的新迁移（和跟着它变的记录文件），自动放行：\n" + "\n".join(f"- `{f}`" for f in auto) + "\n")
               sys.exit(0)
 
           if "needs-colin" not in labels:
