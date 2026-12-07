@@ -17,6 +17,7 @@ export const sources = sqliteTable("sources", {
   createdAt: text("created_at").notNull(),
   lastSeenAt: text("last_seen_at"),
   revokedAt: text("revoked_at"),
+  gateTestNote: text("gate_test_note"),
 }, (t) => [uniqueIndex("idx_sources_token").on(t.tokenSha256)]);
 
 export const ingestBatches = sqliteTable("ingest_batches", {
