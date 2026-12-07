@@ -49,6 +49,25 @@ npx wrangler d1 execute coachos --remote --command "SELECT id, owner_email FROM 
 npm run deploy
 ```
 
+第一次部署在电脑上做。之后不用再手动部署，见下面「自动部署」。
+
+### 自动部署（合并即上线）
+
+PR 合并到 main 后，GitHub Actions 的 `Deploy` 自动完成：类型检查和测试 → 按名字找到 D1 数据库 `health` → 有新迁移时先记下 Time Travel 还原点再迁移 → `wrangler deploy` → 在 PR 下通知你结果。给 PR 加 `colin-ok` 标签会先合并再启动同一个流程。
+
+一次性设置（Settings → Secrets and variables → Actions → New repository secret）：
+
+- `CLOUDFLARE_API_TOKEN`：和 Coachchalk 仓库用同一个令牌即可。它需要 Workers Scripts、D1、Workers R2 Storage、Queues 的编辑权限。
+- `CLOUDFLARE_ACCOUNT_ID`：Cloudflare 账号 ID。
+
+要点：
+
+- 仓库里的 `wrangler.jsonc` 保留占位的 `database_id`，流程运行时按名字查真实 ID 填进去。找不到名为 `health` 的数据库就停下，不会新建空库。
+- Worker 密钥（`wrangler secret put` 设的那些）不受影响。
+- 如果你电脑上的 `wrangler.jsonc` 除了 `database_id` 还有别的没提交的改动（例如 `routes`、`workers_dev`），先提交进仓库，否则自动部署会按仓库里的版本覆盖。用 `git diff wrangler.jsonc` 检查。
+- 手动重新部署：Actions → Deploy → Run workflow。
+- 撤回迁移：部署记录的摘要里有还原点，运行 `npx wrangler d1 time-travel restore health --bookmark <还原点>`。
+
 建议在 Workers → health-intelligence → Settings → Domains & Routes 绑定一个自定义域名，例如 `health.你的域名`。路径级的 Access 规则需要自定义域名。
 
 ## 5. Cloudflare Access

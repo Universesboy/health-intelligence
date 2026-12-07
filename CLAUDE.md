@@ -32,7 +32,7 @@ PR 描述用 `.github/pull_request_template.md`，「审查记录」里那一行
 
 PR 合并不等于上线（经验库 EXP-0051）。你开的 PR 由你跟到上线：
 1. 开 PR 后订阅它的动态；CI 失败、冲突自己修；带 needs-colin 的告诉 Colin 在等他做什么。
-2. 这个仓库是在 Colin 电脑上部署的（`npm run deploy`，见 docs/SETUP.md），GitHub 上确认不了。合并后告诉 Colin 需要部署，并给出命令；他说部署了之后再冒烟。
+2. 合并后 30 分钟内确认上线：运行 `python ../experience-hub/tools/ship_watch.py --repo health-intelligence --no-branches`（没有 `../experience-hub` 就先 clone），要看到一次成功的部署 run 包含合并提交。合并到 main（含 colin-ok 自动合并）会自动启动 Deploy，等它跑完；Deploy 失败在「Check the Cloudflare token is set」说明仓库缺 Cloudflare 密钥，只有 Colin 能补（docs/SETUP.md「自动部署」）。要重新部署：Actions → Deploy → Run workflow。
 3. 部署后打开 https://health.coachchalk.com（在 Cloudflare Access 后面，只能确认登录页在线） 冒烟；能测的改动实际点一遍。
 4. 在线程里回报一行：「已上线：部署 run 链接 + 提交短号」，或「未上线：卡在哪 + Colin 要做的一步（附链接）」。确认上线之前不说「完成」。
 
@@ -55,7 +55,7 @@ PR 合并不等于上线（经验库 EXP-0051）。你开的 PR 由你跟到上�
 
 ## 敏感改动
 
-改到 `.github/sensitive-paths.txt` 里的路径（健康数据入口与令牌、跨应用读取、迁移、部署和 CI）时，`Sensitive paths` 检查会加 `needs-colin` 标签并失败，等 Colin 本人加 `colin-ok`。Agent 不给 PR 加 `colin-ok`，不合并、也不开 auto-merge 带 `needs-colin` 的 PR；Colin 说「全部合并」时，也要把这类 PR 单独列出来等他点名确认。审查规则见 `REVIEW.md`。
+改到 `.github/sensitive-paths.txt` 里的路径（健康数据入口与令牌、跨应用读取、迁移、部署和 CI）时，`Sensitive paths` 检查会加 `needs-colin` 标签并失败，等 Colin 本人加 `colin-ok`。Colin 加 `colin-ok` 就是同意合并并上线：`Merge on colin-ok` workflow 会在被标记的提交上重跑检查、squash 合并并启动 Deploy（有迁移先记 D1 还原点），见 docs/SETUP.md「自动部署」。Agent 不给 PR 加 `colin-ok`，不合并、也不开 auto-merge 带 `needs-colin` 的 PR；Colin 说「全部合并」时，也要把这类 PR 单独列出来等他点名确认。审查规则见 `REVIEW.md`。
 
 ## 界面设计
 
