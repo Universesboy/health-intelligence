@@ -3,6 +3,7 @@
 // Coach Health adds a calmer health palette and a few depth effects. See docs/DESIGN_SYSTEM.md.
 import { icon, type IconName } from "./icons";
 import { BRAND, logoSvg, TILE_RADIUS } from "./brand";
+import { BRAND_DIGITS_WOFF2 } from "./brand-digits";
 
 export function esc(value: unknown): string {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -11,6 +12,7 @@ export function esc(value: unknown): string {
 const FONTS = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap";
 
 export const CSS = String.raw`
+@font-face{font-family:"Brand Digits";src:url(data:font/woff2;base64,${BRAND_DIGITS_WOFF2}) format("woff2");font-weight:400 700;font-display:swap;unicode-range:U+0030-0039,U+002C,U+002E,U+003A}
 :root{
   color-scheme:light dark;
   /* Shared with Coachchalk */
@@ -28,7 +30,7 @@ export const CSS = String.raw`
   --notice-info-border:#b9d1ee;--notice-success-border:#b4dac3;
   --glow-1:rgba(200,241,105,.20);--glow-2:rgba(85,96,214,.07);--ring-face-1:#ffffff;--ring-face-2:#eef0e6;
   --font-sans:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
-  --font-display:"Space Grotesk","Inter","PingFang SC","Noto Sans SC",system-ui,sans-serif;
+  --font-display:"Brand Digits","Space Grotesk","Inter","PingFang SC","Noto Sans SC",system-ui,sans-serif;
   --text-xs:12px;--text-sm:13px;--text-base:14px;--text-md:15px;--text-lg:17px;--text-xl:20px;--text-2xl:26px;--text-3xl:34px;
   --space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:20px;--space-6:24px;--space-8:32px;
   --radius-sm:6px;--radius-md:8px;--radius-lg:12px;--radius-xl:18px;--radius-full:999px;
@@ -159,6 +161,8 @@ a{color:inherit}
 .stack-legend li{display:grid;grid-template-columns:10px minmax(0,1fr) auto;align-items:center;gap:8px;color:#c5d0c8}
 .stack-legend i{width:10px;height:10px;border-radius:3px;background:var(--plate)}
 .stack-legend b{color:#fff;font-weight:600}
+/* A value breaks only at its spaces ("教学 185 / 分钟", never "分 / 钟"); the date is quieter than the value. */
+.stack-legend b{word-break:keep-all;overflow-wrap:anywhere}.stack-legend b small{font-weight:400;font-size:var(--text-xs);opacity:.75}
 
 /* Metric tiles */
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:var(--space-3)}
@@ -320,8 +324,8 @@ code{font-size:12px;word-break:break-all}
   .stack{min-height:0;justify-items:stretch}
   .stack-scene{display:none}
   .stack-legend{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-width:none;margin-top:0}
-  .stack-legend li{grid-template-columns:10px minmax(0,1fr);row-gap:2px;padding:8px 10px;border-radius:var(--radius-lg);background:rgba(255,255,255,.06)}
-  .stack-legend b{grid-column:1/-1;font-size:var(--text-sm);line-height:1.3}
+  .stack-legend li{grid-template-columns:10px minmax(0,1fr);align-content:start;row-gap:2px;padding:8px 10px;border-radius:var(--radius-lg);background:rgba(255,255,255,.06)}
+  .stack-legend b{grid-column:1/-1;font-size:var(--text-sm);line-height:1.3}.stack-legend b small{display:block}
   .focus-list{margin-top:14px}
   /* Tap targets: 44px for icon buttons, rows and choices; 36px for small buttons and chips. */
   .btn.sm,.chip,.range-tabs a{min-height:36px}
@@ -340,7 +344,7 @@ code{font-size:12px;word-break:break-all}
 .csteps{list-style:none;margin:0;padding:0;display:grid}
 .cstep{display:grid;grid-template-columns:32px minmax(0,1fr);gap:14px;padding:16px 0;border-top:1px solid var(--color-border)}
 .cstep:first-child{border-top:0;padding-top:0}
-.cstep-n{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--color-surface-muted);color:var(--color-text-secondary);font-weight:700;font-family:"Space Grotesk",Inter,sans-serif}
+.cstep-n{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--color-surface-muted);color:var(--color-text-secondary);font-weight:700;font-family:var(--font-display)}
 .cstep.now .cstep-n{background:var(--color-accent);color:var(--color-brand)}
 .cstep.done .cstep-n{background:var(--color-success-soft);color:var(--color-success)}
 .cstep-body{display:grid;gap:8px;min-width:0}.cstep-body h3{margin:4px 0 0;font-size:var(--text-md,16px)}.cstep-body p{margin:0}
