@@ -181,10 +181,10 @@ export function registerPages(app: Hono<AppEnv>) {
     const ratio = todayLoad?.acute7 && todayLoad.chronic28 ? todayLoad.acute7 / todayLoad.chronic28 : null;
     const w = lastPoint(series.body_mass);
     const plate = (state: "ok" | "watch" | "none") => state === "ok" ? "#9be15d" : state === "watch" ? "#ffc466" : "rgba(255,255,255,.14)";
-    const plates = [
+    const plates: Array<{ name: string; value: string; meta?: string; color: string }> = [
       { name: "睡眠", value: sleepNow ? `${num(sleepNow.value, 1)} 小时` : "未记录", color: plate(!sleepNow ? "none" : sleepNow.value < 6 ? "watch" : "ok") },
       { name: "负荷", value: ratio ? `7天/4周 ${ratio.toFixed(2)}` : work?.teaching_min ? `教学 ${work.teaching_min} 分钟` : "数据不足", color: plate(ratio === null ? (work?.teaching_min ? "ok" : "none") : ratio > 1.3 ? "watch" : "ok") },
-      { name: "身体", value: w ? `${num(w.value, 1)} kg · ${w.date.slice(5)}` : "未记录", color: plate(w ? "ok" : "none") },
+      { name: "身体", value: w ? `${num(w.value, 1)} kg` : "未记录", meta: w ? w.date.slice(5) : "", color: plate(w ? "ok" : "none") },
     ];
 
     const tile = (label: string, ic: IconName, color: string, metric: string, unit: string, digits: number, href: string) => {
@@ -231,7 +231,7 @@ export function registerPages(app: Hono<AppEnv>) {
   <ul class="focus-list">${report.focus.map((f) => findingItem(f, true)).join("")}</ul>
   </div>
   <div class="stack" aria-label="状态总览"><div class="stack-scene" aria-hidden="true">${plates.map((p, i) => `<div class="plate p${i + 1}" style="--plate:${p.color}"></div>`).join("")}</div>
-  <ul class="stack-legend">${[...plates].reverse().map((p) => `<li style="--plate:${p.color}"><i></i><span>${p.name}</span><b>${esc(p.value)}</b></li>`).join("")}</ul></div>
+  <ul class="stack-legend">${[...plates].reverse().map((p) => `<li style="--plate:${p.color}"><i></i><span>${p.name}</span><b>${esc(p.value)}${p.meta ? ` <small>${esc(p.meta)}</small>` : ""}</b></li>`).join("")}</ul></div>
 </div></section>
 
 ${sayBox()}
