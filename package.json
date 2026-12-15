@@ -27,6 +27,6 @@
     "drizzle-kit": "0.31.10",
     "typescript": "5.9.3",
     "vitest": "4.1.12",
-    "wrangler": "4.160.1"
+    "wrangler": "4.173.1"
   }
 }
