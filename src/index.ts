@@ -7,7 +7,7 @@ import { newToken, sha256Hex } from "./lib/crypto";
 import { localDate, localStamp } from "./lib/time";
 import { acceptPayload, MAX_PAYLOAD_BYTES, MAX_PAYLOAD_MB, processBatch, readCapped } from "./ingest/process";
 import { importCoachchalk } from "./jobs/coachchalk";
-import { recomputeAll } from "./jobs/derived";
+import { recomputeAll, recomputeTouched } from "./jobs/derived";
 import { esc, page } from "./web/html";
 import { icon } from "./web/icons";
 import { registerPages } from "./web/pages";
@@ -172,6 +172,7 @@ app.post("/delete", async (c) => {
   if (form.confirm !== "DELETE") return c.text("请输入 DELETE 确认", 400);
   const scope = typeof form.scope === "string" ? form.scope : "";
   const db = c.env.DB;
+  const today = localDate(new Date(), c.env.LOCAL_TIME_ZONE);
   if (scope === "all") {
     await db.batch(EXPORT_TABLES.filter((t) => !KEEP_ON_DELETE.has(t)).concat("job_runs").map((t) => db.prepare(`DELETE FROM ${t}`)));
     await deleteR2Prefix(c.env.RAW, "raw/");
@@ -185,10 +186,15 @@ app.post("/delete", async (c) => {
       db.prepare("DELETE FROM insight_snapshots"), // derived from the deleted data
     ]);
     await deleteR2Prefix(c.env.RAW, `raw/${id}/`);
+    // Rebuild every day that has derived rows, not just the last 10, or a deleted history import keeps
+    // showing in trends and insights. Measured from daily_metrics (not the deleted rows) so that a retry
+    // after a failed request rebuilds the same range, and reaching 10 years instead of the 3-year import cap.
+    const reach = await db.prepare("SELECT MIN(local_date) AS earliest FROM daily_metrics").first<{ earliest: string | null }>();
+    await recomputeTouched(db, today, [reach?.earliest], new Date().toISOString(), 3660);
   } else {
     return c.text("请选择删除范围", 400);
   }
-  await recomputeAll(db, localDate(new Date(), c.env.LOCAL_TIME_ZONE));
+  if (scope === "all") await recomputeAll(db, today);
   return c.html(page("已删除", `<div class="notice success">${icon("check", 18)}<div><strong>已删除。</strong> <a href="/data">查看数据页</a></div></div>`, { path: "/privacy" }));
 });
 

@@ -5,7 +5,7 @@ import type { AppEnv } from "../lib/auth";
 import { addDays, isIsoDate, localClock, localDate, localParts, localStamp } from "../lib/time";
 import { sha256Hex } from "../lib/crypto";
 import { BASELINE_MIN_DAYS } from "../lib/stats";
-import { recomputeAll } from "../jobs/derived";
+import { MAX_BACKDATE_DAYS, recomputeTouched } from "../jobs/derived";
 import { analyses, GOAL_LABELS, isGoal, nextSteps, notNeeded, readinessScore, type Analysis, type Goal } from "../lib/completeness";
 import { baselineTone, buildReport, CONFIDENCE_LABEL, ENGINE_VERSION, TONES, type Finding, type Report } from "../lib/insights";
 import { parseHealthSentence, PROPOSAL_LABELS, type Proposal } from "../lib/nl-parse";
@@ -280,6 +280,7 @@ ${sayBox()}
     const form = await c.req.parseBody({ all: true });
     const tz = c.env.LOCAL_TIME_ZONE; const today = localDate(new Date(), tz);
     const day = isIsoDate(form.local_date) && form.local_date <= today ? form.local_date : today;
+    if (day < addDays(today, -MAX_BACKDATE_DAYS)) return c.text(`只能补记最近 ${MAX_BACKDATE_DAYS} 天`, 400);
     const fields: Record<string, string | number | null> = {};
     for (const [k, [min, max]] of Object.entries(CHECKIN_FIELDS)) {
       if (form[k] !== undefined) fields[k] = intIn(form[k], min, max);
@@ -302,7 +303,7 @@ ${sayBox()}
         JSON.stringify(list(form.soreness).filter((a) => BODY_AREAS.includes(a))), JSON.stringify(areas.map((area) => ({ area, severity }))),
         JSON.stringify(list(form.red_flags).filter((f) => f in RED_FLAGS)), day).run();
     }
-    await recomputeAll(c.env.DB, today);
+    await recomputeTouched(c.env.DB, today, [day]);
     if ((c.req.header("accept") ?? "").includes("application/json")) return c.json({ ok: true, savedAt: localClock(new Date(), tz) });
     return c.redirect(sameSitePath(form.back, c.req.url) ?? "/?saved=1", 303);
   });
@@ -384,15 +385,18 @@ ${meals.length ? `<ul class="list">${meals.map((m) => `<li><span class="ico">${i
     if (value === null) return c.text(`${spec.label}的数值不在合理范围（${spec.min}–${spec.max} ${spec.unit}）`, 400);
     const tz = c.env.LOCAL_TIME_ZONE; const today = localDate(new Date(), tz);
     const day = isIsoDate(form.local_date) && form.local_date <= today ? form.local_date : today;
+    if (day < addDays(today, -MAX_BACKDATE_DAYS)) return c.text(`只能补记最近 ${MAX_BACKDATE_DAYS} 天`, 400);
     await quickObservation(c.env.DB, await quickSourceId(c.env.DB), metric, value, day, new Date(), "form").run();
-    await recomputeAll(c.env.DB, today);
+    await recomputeTouched(c.env.DB, today, [day]);
     return c.redirect("/log?saved=1", 303);
   });
 
   app.post("/log/obs/:id/delete", async (c) => {
     // Only entries typed in this app can be deleted here; device data is removed per source on the privacy page.
-    await c.env.DB.prepare("DELETE FROM observations WHERE id = ? AND source_id IN (SELECT id FROM sources WHERE kind = 'quick_entry')").bind(c.req.param("id")).run();
-    await recomputeAll(c.env.DB, localDate(new Date(), c.env.LOCAL_TIME_ZONE));
+    const quick = "id = ? AND source_id IN (SELECT id FROM sources WHERE kind = 'quick_entry')";
+    const row = await c.env.DB.prepare(`SELECT local_date FROM observations WHERE ${quick}`).bind(c.req.param("id")).first<{ local_date: string }>();
+    await c.env.DB.prepare(`DELETE FROM observations WHERE ${quick}`).bind(c.req.param("id")).run();
+    await recomputeTouched(c.env.DB, localDate(new Date(), c.env.LOCAL_TIME_ZONE), [row?.local_date]);
     return c.redirect("/log?deleted=1", 303);
   });
 
@@ -412,22 +416,26 @@ ${meals.length ? `<ul class="list">${meals.map((m) => `<li><span class="ico">${i
     if (size !== null && !["light", "normal", "large"].includes(size)) size = null;
     await c.env.DB.prepare("INSERT INTO meals (id, local_date, slot, description, size, protein_serving, entry_method, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(crypto.randomUUID(), today, slot, desc, size, protein, method, new Date().toISOString()).run();
-    await recomputeAll(c.env.DB, today);
+    await recomputeTouched(c.env.DB, today, [today]);
     return c.redirect("/log?saved=1", 303);
   });
 
   app.post("/log/meal/:id/delete", async (c) => {
+    const row = await c.env.DB.prepare("SELECT local_date FROM meals WHERE id = ?").bind(c.req.param("id")).first<{ local_date: string }>();
     await c.env.DB.prepare("DELETE FROM meals WHERE id = ?").bind(c.req.param("id")).run();
-    await recomputeAll(c.env.DB, localDate(new Date(), c.env.LOCAL_TIME_ZONE));
+    await recomputeTouched(c.env.DB, localDate(new Date(), c.env.LOCAL_TIME_ZONE), [row?.local_date]);
     return c.redirect("/log?deleted=1", 303);
   });
 
   app.post("/workouts/rpe", async (c) => {
     const form = await c.req.parseBody();
-    const statements = Object.entries(form).filter(([k]) => k.startsWith("rpe_")).map(([k, v]) => [k.slice(4), intIn(v, 0, 10)] as const)
-      .filter(([, v]) => v !== null).map(([id, v]) => c.env.DB.prepare("UPDATE workouts SET rpe = ? WHERE id = ?").bind(v, id));
-    if (statements.length) await c.env.DB.batch(statements);
-    await recomputeAll(c.env.DB, localDate(new Date(), c.env.LOCAL_TIME_ZONE));
+    const updates = Object.entries(form).filter(([k]) => k.startsWith("rpe_")).map(([k, v]) => [k.slice(4), intIn(v, 0, 10)] as const)
+      .filter(([, v]) => v !== null).slice(0, 50); // the form lists at most 10; stay far under D1's 100 bound parameters
+    if (updates.length) await c.env.DB.batch(updates.map(([id, v]) => c.env.DB.prepare("UPDATE workouts SET rpe = ? WHERE id = ?").bind(v, id)));
+    // The /log list offers workouts from the last 14 days: reach back to the oldest one rated.
+    const days = updates.length ? await all<{ local_date: string }>(c.env.DB,
+      `SELECT local_date FROM workouts WHERE id IN (${updates.map(() => "?").join(",")})`, ...updates.map(([id]) => id)) : [];
+    await recomputeTouched(c.env.DB, localDate(new Date(), c.env.LOCAL_TIME_ZONE), days.map((d) => d.local_date));
     return c.redirect("/log?saved=1", 303);
   });
 
@@ -485,7 +493,7 @@ ${leftovers.length ? `<div class="notice info" style="margin-top:12px">${icon("i
     }
     if (statements.length) await db.batch(statements);
     for (const [day, fields] of checkins) await mergeCheckin(db, day, fields, "sentence");
-    await recomputeAll(db, today);
+    await recomputeTouched(db, today, checkins.keys());
     return c.redirect("/?saved=1", 303);
   });
 
