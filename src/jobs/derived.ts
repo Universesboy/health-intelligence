@@ -174,12 +174,28 @@ export async function recomputeLoad(db: D1Database, today: string, now: string, 
  * Rebuild the derived layer. `days` defaults to the window Health Auto Export re-sends; an
  * import of history passes how far back it reaches so old days get daily metrics too.
  */
-export async function recomputeAll(db: D1Database, today: string, now = new Date().toISOString(), days = RECOMPUTE_DAYS) {
-  const span = Math.min(Math.max(days, RECOMPUTE_DAYS), MAX_RECOMPUTE_DAYS);
+export async function recomputeAll(db: D1Database, today: string, now = new Date().toISOString(), days = RECOMPUTE_DAYS, maxDays = MAX_RECOMPUTE_DAYS) {
+  const span = Math.min(Math.max(days, RECOMPUTE_DAYS), maxDays);
   await recomputeDailyMetrics(db, today, now, span);
   await recomputeBaselines(db, today, now);
   await recomputeLoad(db, today, now, span);
 }
+
+/**
+ * Rebuild the derived layer after a write that touched the given local days. The default window
+ * only covers the last 10 days, so a change to an older day (an RPE for a workout two weeks ago,
+ * deleting an old entry, deleting a source's history) must reach back to that day or its daily
+ * metrics and load keep showing the old numbers.
+ */
+export async function recomputeTouched(db: D1Database, today: string, touched: Iterable<string | null | undefined>,
+  now = new Date().toISOString(), maxDays = MAX_RECOMPUTE_DAYS) {
+  let earliest: string | null = null;
+  for (const day of touched) if (day && /^\d{4}-\d{2}-\d{2}$/.test(day) && (earliest === null || day < earliest)) earliest = day;
+  await recomputeAll(db, today, now, daysBack(today, earliest), maxDays);
+}
+
+/** Furthest back a form may date an entry (the page itself always sends today). */
+export const MAX_BACKDATE_DAYS = 31;
 
 /** Days between the earliest local day touched by a batch and today (for recomputeAll). */
 export function daysBack(today: string, earliest: string | null): number {
