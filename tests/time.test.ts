@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, localDate, parseHaeDate } from "../src/lib/time";
+import { addDays, isIsoDate, localDate, parseHaeDate } from "../src/lib/time";
 
 const TZ = "America/Vancouver";
 
@@ -13,6 +13,25 @@ describe("parseHaeDate", () => {
     expect(parseHaeDate("yesterday")).toBeNull();
     expect(parseHaeDate("2024-02-31 10:00:00 -0800")).toBeNull();
     expect(parseHaeDate(12345)).toBeNull();
+  });
+  // Found by tests/edge-cases.property.test.ts (2026-12-21): these used to roll over into another minute or hour.
+  it("rejects out-of-range clock and offset fields instead of rolling them over", () => {
+    expect(parseHaeDate("2026-06-15 12:60:00 -0700")).toBeNull(); // was 13:00
+    expect(parseHaeDate("2026-06-15 12:30:60 -0700")).toBeNull(); // was 12:31:00
+    expect(parseHaeDate("2026-06-15 12:30:00 -0760")).toBeNull(); // was an offset of -8:00
+    expect(parseHaeDate("0050-06-15 12:30:00 +0000")).toBeNull(); // was 1950
+    expect(parseHaeDate("2026-06-15 23:59:59 -0700")?.utc).toBe("2026-06-16T06:59:59.000Z");
+  });
+});
+
+describe("isIsoDate", () => {
+  // Found by tests/edge-cases.property.test.ts (2026-12-21): Date.parse rolls 04-31 over to 05-01.
+  it("rejects calendar days that do not exist", () => {
+    expect(isIsoDate("1990-04-31")).toBe(false);
+    expect(isIsoDate("2026-02-29")).toBe(false);
+    expect(isIsoDate("2026-02-30")).toBe(false);
+    expect(isIsoDate("2028-02-29")).toBe(true);
+    expect(isIsoDate("2026-12-31")).toBe(true);
   });
 });
 

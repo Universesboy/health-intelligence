@@ -14,13 +14,15 @@ export function parseHaeDate(value: unknown): ParsedInstant | null {
   const m = HAE_DATE.exec(value.trim());
   if (!m) return null;
   const [, y, mo, d, h, mi, s, sign, oh, om] = m;
+  // Reject out-of-range fields (12:60, 12:30:60, offset -07:60) that Date.UTC would silently roll over.
+  if (Number(h) > 23 || Number(mi) > 59 || Number(s) > 59 || Number(oh) > 14 || Number(om) > 59) return null;
   const offsetMin = (sign === "-" ? -1 : 1) * (Number(oh) * 60 + Number(om));
   const localMs = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s));
   if (Number.isNaN(localMs)) return null;
   const date = new Date(localMs - offsetMin * 60_000);
-  // Reject impossible dates like 2024-02-31 that Date.UTC would roll over.
+  // Reject impossible dates like 2024-02-31 that Date.UTC would roll over, and years 0000–0099 it maps to 19xx.
   const check = new Date(localMs);
-  if (check.getUTCDate() !== Number(d) || check.getUTCMonth() !== Number(mo) - 1) return null;
+  if (check.getUTCDate() !== Number(d) || check.getUTCMonth() !== Number(mo) - 1 || check.getUTCFullYear() !== Number(y)) return null;
   return { utc: date.toISOString(), offsetMin };
 }
 
@@ -54,8 +56,11 @@ export function addDays(date: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** A real calendar day "YYYY-MM-DD" (Date.parse alone accepts 04-31 and 02-30 and rolls them over). */
 export function isIsoDate(value: unknown): value is string {
-  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const ms = Date.parse(`${value}T00:00:00Z`);
+  return !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === value;
 }
 
 /** "HH:mm" of an instant on the local wall clock, for UI (never show UTC). */
