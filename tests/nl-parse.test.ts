@@ -67,4 +67,35 @@ describe("parseHealthSentence", () => {
     expect(r.readiness?.value).toBe(2);
     expect(r.coaching_intensity?.value).toBe(8);
   });
+  it("reads a negated feeling as low, never as the opposite", () => {
+    // "不是很好" contains "很好": before the fix it was saved as readiness 5 (best).
+    expect(pick("今天状态不是很好").readiness?.value).toBe(2);
+    expect(pick("感觉没有很好，睡了6小时").readiness?.value).toBe(2);
+    expect(pick("恢复得不太好").readiness?.value).toBe(2);
+    expect(pick("精神不太好").readiness?.value).toBe(2);
+    // Unchanged readings next to them.
+    expect(pick("感觉很好").readiness?.value).toBe(5);
+    expect(pick("状态不好").readiness?.value).toBe(2);
+    expect(pick("身体没恢复好").readiness?.value).toBe(1);
+  });
+  it("does not turn 'not tired' into a tired score", () => {
+    const out = parseHealthSentence("今天不是很累", today);
+    expect(out.proposals.find((p) => p.kind === "readiness")).toBeUndefined();
+    expect(out.leftovers).toEqual(["今天不是很累"]);
+    expect(pick("感觉很好，不累").readiness?.value).toBe(5);
+  });
+  it("does not read teaching hours or lesson counts as intensity", () => {
+    expect(pick("今天上课5个小时，很累").coaching_intensity).toBeUndefined();
+    expect(pick("上课15个小时").coaching_intensity).toBeUndefined();
+    expect(pick("教学3小时").coaching_intensity).toBeUndefined();
+    expect(pick("上课两节").coaching_intensity).toBeUndefined();
+    expect(pick("教学强度8分").coaching_intensity?.value).toBe(8);
+    expect(pick("上课 7").coaching_intensity?.value).toBe(7);
+  });
+  it("does not save 'before/after dinner' as a meal", () => {
+    const r = parseHealthSentence("晚饭后喝了2杯水", today).proposals;
+    expect(r.map((p) => p.kind)).toEqual(["water"]);
+    expect(parseHealthSentence("午饭前散步", today).leftovers).toEqual(["午饭前散步"]);
+    expect(pick("晚饭吃了米饭和鱼").meal).toMatchObject({ value: "米饭和鱼", detail: "dinner" });
+  });
 });
