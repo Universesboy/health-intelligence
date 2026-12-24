@@ -122,4 +122,10 @@ describe("parseHealthSentence", () => {
     expect(pick("晚饭的时候吃了火锅").meal?.value).toBe("火锅");
     expect(pick("早饭没怎么吃").meal).toBeUndefined();
   });
+  it("review round 3: 'did not eat' and medicine are not meals", () => {
+    for (const t of ["晚饭没胃口", "早饭没来得及", "午饭没时间吃", "早饭不想吃", "晚饭没有", "早餐不太饿", "晚饭时吃了药", "晚饭的时候吃了维生素", "晚饭时吃药"]) {
+      expect(pick(t).meal, t).toBeUndefined();
+    }
+    expect(pick("晚饭吃了不辣的鸡胸肉").meal?.value).toBe("不辣的鸡胸肉");
+  });
 });

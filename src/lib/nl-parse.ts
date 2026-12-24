@@ -85,6 +85,10 @@ const NOT_BAD = /(不是很|不是太|不太|不怎么|不算很?|不会很?|没
 // ("上课8", "上课8分", "上课8/10"); "上课5个小时", "上课5到6小时", "上课5课时" are durations or counts.
 const INTENSITY_END = String.raw`(?=\s*(?:分\s*$|\/\s*10\s*$|$))`; // "十分累" (very tired) is not a score of 10
 
+// What follows a meal word but is not food: "早饭没吃/没胃口/不想吃" (no meal), "晚饭时吃了药" (medicine).
+// "不少蔬菜", "不辣的鸡胸肉" are food.
+const NOT_A_MEAL = /^(?:没|不(?!少|辣|油|甜|咸))|^吃?(?:药|维生素|鱼油|钙片)/;
+
 export function parseHealthSentence(input: string, today: string): ParseOutcome {
   const proposals: Proposal[] = [];
   const leftovers: string[] = [];
@@ -170,7 +174,7 @@ export function parseHealthSentence(input: string, today: string): ParseOutcome 
 
     // Meals: 早餐吃了燕麦和鸡蛋 / 午饭 牛肉面. Kept as a description; no calories are guessed.
     const meal = /(?<!吃完|吃过|吃好)(早餐|早饭|午餐|午饭|中饭|晚餐|晚饭|加餐|宵夜|零食)(?!\s*(?:前|后|之前|之后|以前|以后|过后|(?:的时候|时)(?!\s*吃)))\s*(?:的时候|时)?\s*(?:吃了|吃的|是|:|：)?\s*(.{1,60})/.exec(clause);
-    if (meal && meal[2]!.trim() && !/^(没有?(?:怎么)?吃|不吃)/.test(meal[2]!.trim())) {
+    if (meal && meal[2]!.trim() && !NOT_A_MEAL.test(meal[2]!.trim())) {
       const slot = /早/.test(meal[1]!) ? "breakfast" : /午|中/.test(meal[1]!) ? "lunch" : /晚/.test(meal[1]!) ? "dinner" : "snack";
       push({ kind: "meal", value: meal[2]!.trim(), unit: "", evidence: meal[0], detail: slot });
     }
