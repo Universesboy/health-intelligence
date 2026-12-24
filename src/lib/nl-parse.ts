@@ -76,6 +76,18 @@ function clockFrom(hourRaw: string, minuteRaw: string | undefined, half: boolean
 
 const FEEL_GOOD = /(恢复|状态|感觉|身体)[^，,。]{0,4}(很好|不错|挺好|还行|可以|好多了|满血)|精神(很好|不错)|满血/;
 const FEEL_BAD = /(恢复|状态|感觉|身体)[^，,。]{0,4}(很差|不好|一般般?|较差|没恢复)|很累|好累|累死|疲惫|没精神|酸痛/;
+// Negations, checked first: "状态不是很好" contains "很好" but means the opposite, so it is a low score.
+// A negated bad word ("不是很累", "没有很差") is no clear signal either way: it is removed before the
+// good/bad words are looked at, so nothing is guessed from it (other words in the clause still count).
+const FEEL_NOT_GOOD = /(恢复|状态|感觉|身体|精神)[^，,。]{0,4}?(不是很|不是太|不太|不怎么|不算|没有?那么|没有?太|没有?很)(好|不错|行|可以)/;
+const NOT_BAD = /(不是很|不是太|不太|不怎么|不算很?|不会很?|没有?那么|没有?太|没有?很|不)(累|疲惫|差)/g;
+// Without 强度, a number after 上课/教学 is an intensity only when it ends the clause or is a score
+// ("上课8", "上课8分", "上课8/10"); "上课5个小时", "上课5到6小时", "上课5课时" are durations or counts.
+const INTENSITY_END = String.raw`(?=\s*(?:分\s*$|\/\s*10\s*$|$))`; // "十分累" (very tired) is not a score of 10
+
+// What follows a meal word but is not food: "早饭没吃/没胃口/不想吃" (no meal), "晚饭时吃了药" (medicine).
+// "不少蔬菜", "不辣的鸡胸肉" are food.
+const NOT_A_MEAL = /^(?:没|不(?!少|辣|油|甜|咸))|^吃?(?:药|维生素|鱼油|钙片)/;
 
 export function parseHealthSentence(input: string, today: string): ParseOutcome {
   const proposals: Proposal[] = [];
@@ -148,18 +160,21 @@ export function parseHealthSentence(input: string, today: string): ParseOutcome 
     }
 
     // Subjective recovery. Words map to a 1–5 scale, shown on the preview so it can be changed.
-    if (FEEL_GOOD.test(clause)) push({ kind: "readiness", value: /很好|满血/.test(clause) ? 5 : 4, unit: "1–5", evidence: clause });
-    else if (FEEL_BAD.test(clause)) push({ kind: "readiness", value: /很差|累死|没恢复/.test(clause) ? 1 : 2, unit: "1–5", evidence: clause });
+    const feel = clause.replace(NOT_BAD, " ");
+    if (FEEL_NOT_GOOD.test(clause)) push({ kind: "readiness", value: 2, unit: "1–5", evidence: clause });
+    else if (FEEL_GOOD.test(feel)) push({ kind: "readiness", value: /很好|满血/.test(feel) ? 5 : 4, unit: "1–5", evidence: clause });
+    else if (FEEL_BAD.test(feel)) push({ kind: "readiness", value: /很差|累死|没恢复/.test(feel) ? 1 : 2, unit: "1–5", evidence: clause });
     const fatigue = new RegExp(String.raw`疲劳\s*${NUM}`).exec(clause);
     if (fatigue) { const v = num(fatigue[1]!); if (v !== null && v >= 1 && v <= 5) push({ kind: "fatigue", value: v, unit: "1–5", evidence: fatigue[0] }); }
     const energy = new RegExp(String.raw`精力\s*${NUM}`).exec(clause);
     if (energy) { const v = num(energy[1]!); if (v !== null && v >= 1 && v <= 5) push({ kind: "energy", value: v, unit: "1–5", evidence: energy[0] }); }
-    const intensity = new RegExp(String.raw`(?:教学|上课|教课)(?:强度)?\s*${NUM}`).exec(clause);
-    if (intensity) { const v = num(intensity[1]!); if (v !== null && v >= 1 && v <= 10) push({ kind: "coaching_intensity", value: v, unit: "1–10", evidence: intensity[0] }); }
+    // With 强度 the number is the intensity ("教学强度8分"); without it, only when no duration/count follows.
+    const intensity = new RegExp(String.raw`(?:教学|上课|教课)(?:强度\s*${NUM}|\s*${NUM}${INTENSITY_END})`).exec(clause);
+    if (intensity) { const v = num((intensity[1] ?? intensity[2])!); if (v !== null && v >= 1 && v <= 10) push({ kind: "coaching_intensity", value: v, unit: "1–10", evidence: intensity[0] }); }
 
     // Meals: 早餐吃了燕麦和鸡蛋 / 午饭 牛肉面. Kept as a description; no calories are guessed.
-    const meal = /(早餐|早饭|午餐|午饭|中饭|晚餐|晚饭|加餐|宵夜|零食)\s*(?:吃了|吃的|是|:|：)?\s*(.{1,60})/.exec(clause);
-    if (meal && meal[2]!.trim()) {
+    const meal = /(?<!吃完|吃过|吃好)(早餐|早饭|午餐|午饭|中饭|晚餐|晚饭|加餐|宵夜|零食)(?!\s*(?:前|后|之前|之后|以前|以后|过后|(?:的时候|时)(?!\s*吃)))\s*(?:的时候|时)?\s*(?:吃了|吃的|是|:|：)?\s*(.{1,60})/.exec(clause);
+    if (meal && meal[2]!.trim() && !NOT_A_MEAL.test(meal[2]!.trim())) {
       const slot = /早/.test(meal[1]!) ? "breakfast" : /午|中/.test(meal[1]!) ? "lunch" : /晚/.test(meal[1]!) ? "dinner" : "snack";
       push({ kind: "meal", value: meal[2]!.trim(), unit: "", evidence: meal[0], detail: slot });
     }
