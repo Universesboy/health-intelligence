@@ -98,4 +98,18 @@ describe("parseHealthSentence", () => {
     expect(parseHealthSentence("午饭前散步", today).leftovers).toEqual(["午饭前散步"]);
     expect(pick("晚饭吃了米饭和鱼").meal).toMatchObject({ value: "米饭和鱼", detail: "dinner" });
   });
+  it("review round 1: ranges, count words, negated bad words, more meal phrasings", () => {
+    for (const t of ["上课5到6个小时", "上课5-6小时", "上课5~6小时", "上课5课时", "上课5场", "上课5名学员", "上课5组", "上课8分钟"]) {
+      expect(pick(t).coaching_intensity, t).toBeUndefined();
+    }
+    expect(pick("上课8分").coaching_intensity?.value).toBe(8);
+    for (const t of ["感觉不是很差", "身体不算很差", "也没有很累", "感觉不会很累", "不算很累"]) {
+      expect(pick(t).readiness, t).toBeUndefined();
+    }
+    expect(pick("感觉不累但是腿酸痛").readiness?.value).toBe(2);
+    for (const t of ["晚饭过后散步", "吃完晚饭散步", "早饭没吃", "晚饭的时候喝了两杯水"]) {
+      expect(pick(t).meal, t).toBeUndefined();
+    }
+    expect(pick("晚饭的时候喝了两杯水").water?.value).toBe(500);
+  });
 });
