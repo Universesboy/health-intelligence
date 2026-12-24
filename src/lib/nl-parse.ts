@@ -82,8 +82,8 @@ const FEEL_BAD = /(恢复|状态|感觉|身体)[^，,。]{0,4}(很差|不好|一
 const FEEL_NOT_GOOD = /(恢复|状态|感觉|身体|精神)[^，,。]{0,4}?(不是很|不是太|不太|不怎么|不算|没有?那么|没有?太|没有?很)(好|不错|行|可以)/;
 const NOT_BAD = /(不是很|不是太|不太|不怎么|不算很?|不会很?|没有?那么|没有?太|没有?很|不)(累|疲惫|差)/g;
 // Without 强度, a number after 上课/教学 is an intensity only when it ends the clause or is a score
-// ("上课8", "上课8分"); "上课5个小时", "上课5到6小时", "上课5课时" are durations or counts.
-const INTENSITY_END = String.raw`(?=\s*(?:分(?!钟)|$))`;
+// ("上课8", "上课8分", "上课8/10"); "上课5个小时", "上课5到6小时", "上课5课时" are durations or counts.
+const INTENSITY_END = String.raw`(?=\s*(?:分\s*$|\/\s*10\s*$|$))`; // "十分累" (very tired) is not a score of 10
 
 export function parseHealthSentence(input: string, today: string): ParseOutcome {
   const proposals: Proposal[] = [];
@@ -169,8 +169,8 @@ export function parseHealthSentence(input: string, today: string): ParseOutcome 
     if (intensity) { const v = num((intensity[1] ?? intensity[2])!); if (v !== null && v >= 1 && v <= 10) push({ kind: "coaching_intensity", value: v, unit: "1–10", evidence: intensity[0] }); }
 
     // Meals: 早餐吃了燕麦和鸡蛋 / 午饭 牛肉面. Kept as a description; no calories are guessed.
-    const meal = /(?<!吃完|吃过|吃好)(早餐|早饭|午餐|午饭|中饭|晚餐|晚饭|加餐|宵夜|零食)(?!\s*(?:前|后|之前|之后|以前|以后|过后|的时候|时))\s*(?:吃了|吃的|是|:|：)?\s*(.{1,60})/.exec(clause);
-    if (meal && meal[2]!.trim() && !/^(没|不)/.test(meal[2]!.trim())) {
+    const meal = /(?<!吃完|吃过|吃好)(早餐|早饭|午餐|午饭|中饭|晚餐|晚饭|加餐|宵夜|零食)(?!\s*(?:前|后|之前|之后|以前|以后|过后|(?:的时候|时)(?!\s*吃)))\s*(?:的时候|时)?\s*(?:吃了|吃的|是|:|：)?\s*(.{1,60})/.exec(clause);
+    if (meal && meal[2]!.trim() && !/^(没有?(?:怎么)?吃|不吃)/.test(meal[2]!.trim())) {
       const slot = /早/.test(meal[1]!) ? "breakfast" : /午|中/.test(meal[1]!) ? "lunch" : /晚/.test(meal[1]!) ? "dinner" : "snack";
       push({ kind: "meal", value: meal[2]!.trim(), unit: "", evidence: meal[0], detail: slot });
     }

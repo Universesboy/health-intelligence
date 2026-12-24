@@ -112,4 +112,14 @@ describe("parseHealthSentence", () => {
     }
     expect(pick("晚饭的时候喝了两杯水").water?.value).toBe(500);
   });
+  it("review round 2: 十分 is 'very', meals with 时 or food starting with 不", () => {
+    expect(pick("今天上课十分累").coaching_intensity).toBeUndefined();
+    expect(pick("教学十分顺利").coaching_intensity).toBeUndefined();
+    expect(pick("上课8/10").coaching_intensity?.value).toBe(8);
+    expect(pick("上课 7 分").coaching_intensity?.value).toBe(7);
+    expect(pick("晚饭吃了不少蔬菜").meal?.value).toBe("不少蔬菜");
+    expect(pick("晚饭时吃了牛排").meal?.value).toBe("牛排");
+    expect(pick("晚饭的时候吃了火锅").meal?.value).toBe("火锅");
+    expect(pick("早饭没怎么吃").meal).toBeUndefined();
+  });
 });
