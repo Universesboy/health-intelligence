@@ -31,7 +31,7 @@ export const ingestBatches = sqliteTable("ingest_batches", {
   recordsUpserted: integer("records_upserted"),
   recordsSkipped: integer("records_skipped"),
   error: text("error"), // never contains health values
-  coarse: integer("coarse"), // 1 = whole-week totals, 0 = checked and fine, null = not checked (see jobs/derived.ts)
+  grouping: text("grouping"), // hours | days | coarse | empty; null = not judged yet (see jobs/derived.ts)
 }, (t) => [index("idx_batches_source_time").on(t.sourceId, t.receivedAt)]);
 
 /**

@@ -79,6 +79,17 @@ describe("staged report", () => {
     expect(metric(buildStage("mid", input(s)), "sleep").value).toBe(8); // the watch has one week: the written nights are the only trend
     expect(metric(buildStage("short", input({ sleep_hours_self: run(6, 0, 8) })), "sleep").value).toBe(8);
   });
+  it("old watch nights do not hide the nights written now", () => {
+    const long = metric(buildStage("long", input({ sleep_hours_device: run(330, 270, 7.5), sleep_hours_self: run(100, 0, 6) })), "sleep");
+    expect(long).toMatchObject({ ready: true, value: 6 });
+    expect(metric(buildStage("short", input({ sleep_hours_device: run(60, 21, 7), sleep_hours_self: run(1, 0, 6) })), "sleep")).toMatchObject({ n: 2, value: 6 });
+  });
+  it("after a gap only the last months count as now, and a fresh restart is not called stopped", () => {
+    const back = buildStage("long", input({ sleep_hours_device: [...run(350, 300, 8), ...run(295, 270, 5), ...run(15, 0, 7.5)] }));
+    expect(back.action).toBeNull(); expect(metric(back, "sleep").level).toBe(7.5);
+    const fresh = metric(buildStage("long", input({ resting_heart_rate: [...run(200, 70, 60), ...run(4, 0, 58)] })), "resting_heart_rate");
+    expect(fresh).toMatchObject({ ready: false, reading: "中间断过一段，最近只有 5 天", unlock: "再有 3 天就能继续看变化" });
+  });
   it("title, badge and detail agree", () => {
     const noisy = [48, 52, 60, 68, 72];
     const r = buildStage("short", input({ hrv_sdnn: run(34, 0, (i) => (i > 6 ? noisy[i % 5]! : 52)) }));
@@ -129,21 +140,41 @@ describe("whole-week uploads (seen 2026-11-28 to 12-05)", () => {
       VALUES (?, 'steps', ?, 'count', ?, -420, ?, 'hae', 'device_measured', ?, ?, 'x')`).run(crypto.randomUUID(), v, `${d}T07:00:00.000Z`, d, `${d}|${b}`, b);
     for (let i = 30; i > 20; i--) put(addDays(now, -i), i === 30 ? 65000 : 8000, "good");
     await recomputeAll(d1, now, new Date().toISOString(), 60); expect(value(raw, "steps")).toBe(65000);
-    raw.exec("DELETE FROM observations"); put(day, 65000, "week");
+    raw.exec(`UPDATE observations SET batch_id = 'later' WHERE value < 65000`); // the next upload took over the other days
+    await recomputeAll(d1, now, new Date().toISOString(), 60); expect(value(raw, "steps")).toBe(65000);
+    raw.exec("DELETE FROM observations"); raw.exec("UPDATE ingest_batches SET grouping = NULL"); put(day, 65000, "week");
     await recomputeAll(d1, now, new Date().toISOString(), 60); expect(value(raw, "steps")).toBeUndefined();
   });
   it("hours named after different devices add up; the same hour, a day total or single samples are not counted twice", async () => {
     const { raw, d1 } = setup(); const at = new Date().toISOString();
-    const load = async (rows: [string, number, string][]) => {
-      raw.exec("DELETE FROM observations");
-      rows.forEach(([t, v, src], i) => raw.prepare(`INSERT INTO observations (id, metric, value, unit, start_utc, utc_offset_min, local_date, source_label, source_id, provenance, dedup_key, batch_id, updated_at)
-        VALUES (?, 'steps', ?, 'count', ?, -420, ?, ?, 'hae', 'device_measured', ?, 'good', 'x')`).run(crypto.randomUUID(), v, `${day}T${t}:00.000Z`, day, src, `k${i}`));
+    raw.exec("INSERT INTO ingest_batches (id, source_id, received_at, payload_sha256, bytes, r2_key, status, grouping) VALUES ('daily', 'hae', 'x', 'd', 1, 'd', 'processed', 'days')");
+    const load = async (rows: [string, number, string, (string | null)?, number?][]) => {
+      raw.exec("DELETE FROM observations"); raw.exec("UPDATE ingest_batches SET grouping = 'hours' WHERE id = 'good'");
+      rows.forEach(([t, v, src, batch = "good", offset = -420], i) => raw.prepare(`INSERT INTO observations (id, metric, value, unit, start_utc, utc_offset_min, local_date, source_label, source_id, provenance, dedup_key, batch_id, updated_at)
+        VALUES (?, 'steps', ?, 'count', ?, ?, ?, ?, 'hae', 'device_measured', ?, ?, 'x')`).run(crypto.randomUUID(), v, `${day}T${t}:00.000Z`, offset, day, src, `k${i}`, batch));
       await recomputeAll(d1, now, at, 60); return value(raw, "steps");
     };
     expect(await load([["17:00", 1000, "Watch"], ["18:00", 2000, "iPhone|Watch"], ["19:00", 500, "iPhone"]])).toBe(3500);
     expect(await load([["17:00", 1000, "Watch"], ["17:00", 900, "iPhone"], ["18:00", 2000, "Watch"]])).toBe(3000);
-    expect(await load([["07:00", 3500, "Watch|iPhone"], ["17:00", 1000, "Watch"], ["18:00", 2500, "Watch"]])).toBe(3500);
+    // A day total never adds to the hours, whichever is larger; a busy midnight hour is just an hour.
+    expect(await load([["07:00", 3000, "Watch|iPhone", "daily"], ["17:00", 5000, "Watch"], ["18:00", 4000, "Watch"]])).toBe(9000);
+    expect(await load([["07:00", 8000, "Watch|iPhone", "daily"], ["17:00", 5000, "Watch"]])).toBe(8000);
+    expect(await load([["07:00", 1500, "Watch"], ["15:00", 400, "Watch"]])).toBe(1900);
+    // Hours of a half-hour time zone; and a typed entry neither breaks the hours nor adds to them.
+    expect(await load([["03:30", 1000, "Watch", "good", 330], ["04:30", 2000, "iPhone|Watch", "good", 330]])).toBe(3000);
+    expect(await load([["17:00", 300, "App"], ["18:00", 300, "App|Watch"], ["18:20", 500, "手动", null]])).toBe(600);
     expect(await load([["17:03", 1000, "Watch"], ["17:05", 900, "iPhone"], ["18:10", 2000, "Watch"]])).toBe(3000);
+  });
+  it("rows left behind by a deleted upload are not used", async () => {
+    const { raw, d1 } = setup(); const at = new Date().toISOString(); await recomputeAll(d1, now, at, 60);
+    raw.exec("DELETE FROM ingest_batches WHERE id = 'week'"); await recomputeAll(d1, now, at, 60);
+    expect(value(raw, "steps")).toBe(9000);
+  });
+  it("an upload is judged only once it is completely stored", async () => {
+    const { raw, d1 } = setup(); raw.exec("UPDATE ingest_batches SET status = 'queued' WHERE id = 'week'");
+    const verdict = () => (raw.prepare("SELECT grouping AS g FROM ingest_batches WHERE id = 'week'").get() as { g: string | null }).g;
+    await recomputeAll(d1, now, new Date().toISOString(), 60); expect(verdict()).toBeNull();
+    raw.exec("UPDATE ingest_batches SET status = 'processed'"); await recomputeAll(d1, now, new Date().toISOString(), 60); expect(verdict()).toBe("coarse");
   });
   it("history written by the old rules is rebuilt once", async () => {
     const { raw, d1 } = setup();

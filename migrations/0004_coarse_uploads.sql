@@ -1,1 +1,0 @@
-ALTER TABLE `ingest_batches` ADD `coarse` integer;

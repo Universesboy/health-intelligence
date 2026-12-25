@@ -31,7 +31,12 @@ export interface DeepLinkOptions {
   /** Absolute ingest URL, e.g. https://health.example.com/ingest/hae */
   url: string;
   token: string;
-  kind: "metrics" | "workouts";
+  /**
+   * metrics: the seven full days before today, so a missed run heals itself. today: the running day, which HAE's
+   * "Previous 7 Days" leaves out (https://help.healthyapps.dev/en/health-auto-export/automations). HAE has no
+   * period that covers both, so it takes two automations; the server dedups where they overlap.
+   */
+  kind: "metrics" | "today" | "workouts";
   /** Cloudflare Access service token, only when /ingest/* is still behind Service Auth. */
   access?: { id: string; secret: string };
 }
@@ -45,18 +50,17 @@ export function haeDeepLink(o: DeepLinkOptions): string {
   // Order matters to HAE: datatype before its options, format before aggregatedata.
   const params: [string, string][] = [
     ["url", encodeURIComponent(o.url)],
-    ["name", encodeURIComponent(o.kind === "metrics" ? "Coach Health 健康数据" : "Coach Health 训练记录")],
+    ["name", encodeURIComponent({ metrics: "Coach Health 健康数据", today: "Coach Health 今天", workouts: "Coach Health 训练记录" }[o.kind])],
     ["enabled", "true"],
-    ["datatype", o.kind === "metrics" ? "healthMetrics" : "workouts"],
+    ["datatype", o.kind === "workouts" ? "workouts" : "healthMetrics"],
     ["format", "json"],
     ["exportversion", "v2"],
-    // Every run resends the last 7 days: a missed run heals itself and the server dedups.
-    ["period", "previous7days"],
+    ["period", o.kind === "today" ? "today" : "previous7days"],
     ["requesttimeout", "120"],
-    ["batchrequests", "false"],
+    ["batchrequests", "true"] /* a long history arrives in several uploads instead of one too large */,
     ["headers", list(headers)],
   ];
-  if (o.kind === "metrics") {
+  if (o.kind !== "workouts") {
     // Hourly aggregation and summarised sleep are what the parser expects. Do not change later.
     params.push(["metrics", list(HAE_METRICS)], ["aggregatedata", "true"], ["interval", "hours"], ["aggregatesleep", "true"]);
   } else {
@@ -86,7 +90,7 @@ interface HaeState {
   active: { id: string; name: string; created_at: string; last_seen_at: string | null }[];
   lastSeen: string | null;
   lastProcessed: string | null;
-  /** The newest upload with measurements held whole-week totals instead of hours or days (ingest_batches.coarse). */
+  /** The newest upload with measurements held whole-week totals instead of hours or days (ingest_batches.grouping). */
   coarse: boolean;
 }
 
@@ -101,8 +105,8 @@ export async function haeState(db: D1Database): Promise<HaeState> {
     `SELECT MAX(b.received_at) AS t FROM ingest_batches b JOIN sources s ON s.id = b.source_id
      WHERE s.kind = 'health_auto_export' AND b.status = 'processed'`);
   const coarse = await one<{ bad: number }>(db,
-    `SELECT b.coarse AS bad FROM ingest_batches b JOIN sources s ON s.id = b.source_id
-     WHERE s.kind = 'health_auto_export' AND b.status = 'processed' AND b.coarse IS NOT NULL ORDER BY b.received_at DESC LIMIT 1`);
+    `SELECT b.grouping = 'coarse' AS bad FROM ingest_batches b JOIN sources s ON s.id = b.source_id
+     WHERE s.kind = 'health_auto_export' AND b.status = 'processed' AND b.grouping <> 'empty' ORDER BY b.received_at DESC LIMIT 1`);
   return { active, lastSeen, lastProcessed: done?.t ?? null, coarse: Boolean(coarse?.bad) };
 }
 
@@ -135,6 +139,7 @@ const TROUBLESHOOT = `<details class="trouble"><summary>${icon("info", 16)} 没�
 <li>出现 <b>403</b>：请求被 Cloudflare Access 拦住了，接收接口还没有放行。把这个状态告诉我。</li>
 <li>几天都没有新数据：先看 Health Auto Export 是否提示升级。自动化是 Premium 功能，7 天试用结束后会停。</li>
 <li>没有任何记录：iPhone 锁屏时 iOS 不允许读取健康数据。解锁手机，在自动化里手动运行一次。</li>
+<li>只有今天是空的：“Previous 7 Days”不包含今天。再建一个自动化，Period 选 <b>Today</b>，或重新生成链接后点「再创建今天的同步」。</li>
 </ol></details>`;
 
 const HISTORY_STEPS = `<p>手表里已有的历史传上来后，中期和长期报告马上就有内容，不用再等几周。</p><ol class="plain">
@@ -231,6 +236,7 @@ ${TROUBLESHOOT}
       ? { id: c.env.HAE_ACCESS_CLIENT_ID, secret: c.env.HAE_ACCESS_CLIENT_SECRET } : undefined;
     const url = `${origin}/ingest/hae`;
     const metricsLink = haeDeepLink({ url, token, kind: "metrics", access });
+    const todayLink = haeDeepLink({ url, token, kind: "today", access });
     const workoutsLink = haeDeepLink({ url, token, kind: "workouts", access });
     c.header("Cache-Control", "no-store");
     c.header("Referrer-Policy", "no-referrer");
@@ -240,7 +246,9 @@ ${TROUBLESHOOT}
 ${step(1, "done", "已生成专属令牌", "")}
 ${step(2, "now", "在 iPhone 上点这个按钮", `<p>Health Auto Export 会打开并新建一个填好的自动化。检查一眼后点右上角 <b>保存 / Done</b>。汇总粒度（Aggregation）应该是 <b>Hours</b>，不是的话改过来。</p>
 <p><a class="btn primary hae-link" href="${esc(metricsLink)}">${icon("heart", 16)} 在 Health Auto Export 中创建自动同步</a></p>
-<p>戴 Apple Watch 的话，再点一次下面这个，训练记录（时长、心率）也会同步。Health Auto Export 每个自动化只发一种数据。</p>
+<p>再点下面这个，<b>今天</b>的数据也会每小时更新。上面那个只发今天之前的 7 天，两个都要保留。</p>
+<p><a class="btn secondary sm hae-link" href="${esc(todayLink)}">${icon("refresh", 14)} 再创建今天的同步</a></p>
+<p>戴 Apple Watch 的话，再点这个，训练记录（时长、心率）也会同步。</p>
 <p><a class="btn secondary sm hae-link" href="${esc(workoutsLink)}">${icon("dumbbell", 14)} 再创建训练记录同步</a></p>
 <div class="qr-desktop"><div class="qr-box">${qrSvg(metricsLink, "一键配置链接二维码")}</div><div><strong>在电脑上打开的？</strong>
 <p class="small muted">用 iPhone 相机扫码，选“在 Health Auto Export 中打开”。如果没有反应，就在手机上打开本系统的「连接 Apple Health」页重新生成。</p></div></div>`)}
@@ -255,7 +263,7 @@ ${TROUBLESHOOT}
 <label class="field">URL<input readonly value="${esc(url)}" onclick="this.select()"></label>
 <label class="field">Header：Authorization<input readonly value="Bearer ${esc(token)}" onclick="this.select()"></label>
 ${access ? '<p class="small muted">还需要 CF-Access-Client-Id 和 CF-Access-Client-Secret 两个请求头，一键链接里已包含。</p>' : ""}
-<p class="small muted">Format：JSON · Export Version 2 · Summarize Data 打开 · Aggregation：Hours · Period：Previous 7 Days · Sync：每 1 小时。</p></details>
+<p class="small muted">Format：JSON · Export Version 2 · Summarize Data 打开 · Aggregation：Hours · Period：Previous 7 Days · Sync：每 1 小时 · Batch Requests 打开。要看到今天的数据，再建一个一样的，Period 选 Today。</p></details>
 ${statusPoller(now)}`, { path: "/connect", subtitle: "设置" }));
   });
 

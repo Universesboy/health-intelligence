@@ -109,15 +109,19 @@ const earlierOf = (a: string, b: string) => (a < b ? a : b);
 
 /**
  * One kind of sleep per report. People write down more hours than a watch measures, so comparing watch nights
- * with written ones would show a drop that never happened. The kind with enough data wins, the watch first.
+ * with written ones would show a drop that never happened. The kind with enough data wins, the watch first;
+ * otherwise the one with more nights in the period, or simply the more recent one.
  */
-function sleepKind(s: Series, enough: (p: Point[]) => boolean): Point[] {
+function sleepKind(s: Series, from: string, enough: (p: Point[]) => boolean): Point[] {
   const device = s.sleep_hours_device ?? []; const self = s.sleep_hours_self ?? [];
-  return enough(device) ? device : enough(self) ? self : device.length ? device : self;
+  if (enough(device)) return device;
+  if (enough(self)) return self;
+  const more = self.filter((p) => p.date >= from).length - device.filter((p) => p.date >= from).length;
+  return more > 0 || (more === 0 && (self.at(-1)?.date ?? "") > (device.at(-1)?.date ?? "")) ? self : device;
 }
 
-function pointsFor(metric: ReportMetric, s: Series, enough: (p: Point[]) => boolean): Point[] {
-  if (metric === "sleep") return sleepKind(s, enough);
+function pointsFor(metric: ReportMetric, s: Series, from: string, enough: (p: Point[]) => boolean): Point[] {
+  if (metric === "sleep") return sleepKind(s, from, enough);
   if (metric === "teaching") return s.coaching_minutes ?? [];
   return s[metric] ?? [];
 }
@@ -200,7 +204,7 @@ function base(metric: ReportMetric, points: Point[]): Pick<MetricReport, "metric
 
 function shortMetric(metric: ReportMetric, input: ReportInput): MetricReport {
   const spec = REPORT_METRICS[metric]; const end = lastDay(metric, input.today); const from = addDays(end, -6);
-  const points = pointsFor(metric, input.series, (p) => within(p, from, end).length >= MIN_DAYS.short);
+  const points = pointsFor(metric, input.series, from, (p) => within(p, from, end).length >= MIN_DAYS.short);
   const { value, n } = summarise(metric, points, from, end, input);
   const need = metric === "teaching" ? MIN_TEACHING_DAYS.short : MIN_DAYS.short;
   const daily = new Map(within(points, from, end).map((p) => [p.date, p.value]));
@@ -248,7 +252,10 @@ function shortMetric(metric: ReportMetric, input: ReportInput): MetricReport {
 function trendMetric(stage: "mid" | "long", metric: ReportMetric, input: ReportInput): MetricReport {
   const spec = REPORT_METRICS[metric]; const end = lastDay(metric, input.today);
   const need = metric === "teaching" ? MIN_TEACHING_DAYS[stage] : MIN_DAYS[stage]; const ranges = bucketRanges(stage, end);
-  const points = pointsFor(metric, input.series, (p) => ranges.filter((r) => within(p, r.from, r.to).length >= need).length >= 2);
+  const points = pointsFor(metric, input.series, ranges[0]!.from, (p) => {
+    const full = ranges.map((r) => within(p, r.from, r.to).length >= need);
+    return full.filter(Boolean).length >= 2 && full.slice(-2).some(Boolean);
+  });
   const buckets: Bucket[] = ranges.map((r) => {
     const s = summarise(metric, points, r.from, r.to, input);
     return { ...r, n: s.n, value: s.n >= need ? s.value : null };
@@ -263,19 +270,24 @@ function trendMetric(stage: "mid" | "long", metric: ReportMetric, input: ReportI
     out.unlock = `再有 ${more} ${unit}（${metric === "teaching" && stage === "mid" ? "整周" : `每${stage === "mid" ? "周" : "月"}至少 ${need} 天`}）就能看变化`;
     return out;
   }
-  // Nothing in the last two weeks (months): what is left describes the past and must not drive today's advice.
-  if (!buckets.slice(-2).some((b) => b.value !== null)) {
+  // Too little in the last two weeks (months): what is left describes the past and must not drive today's advice.
+  const tail = buckets.slice(-2);
+  if (!tail.some((b) => b.value !== null)) {
     out.ready = false;
+    const most = Math.max(...tail.map((b) => b.n));
+    if (most) { out.reading = `中间断过一段，最近只有 ${most} 天`; out.unlock = `再有 ${need - most} 天就能继续看变化`; return out; }
     const stop = points.filter((p) => p.date <= end).at(-1)?.date ?? valid.at(-1)!.to;
     out.reading = `数据只到 ${Number(stop.slice(5, 7))} 月 ${Number(stop.slice(8))} 日，这是当时的平均`; out.unlock = "恢复记录后就能继续看变化";
     return out;
   }
-  const cut = valid.length - Math.floor(valid.length / 2);
-  const before = mean(valid.slice(0, cut).map((b) => b.value!)); const after = mean(valid.slice(cut).map((b) => b.value!));
+  // "Now" is the last 2 weeks or 3 months by the calendar, never an older bucket that happens to come next.
+  const recent = buckets.slice(stage === "mid" ? -2 : -3).filter((b) => b.value !== null);
+  const older = valid.filter((b) => !recent.includes(b));
+  if (!older.length) older.push(...recent.splice(0, recent.length - 1));
+  const before = mean(older.map((b) => b.value!)); const after = mean(recent.map((b) => b.value!));
   out.delta = after - before;
   out.level = after; out.moved = Math.abs(out.delta) >= spec.minDelta;
-  // Named by date: with gaps in between, "the last 2 months" could reach back half a year.
-  const since = `${valid[cut]!.label}${stage === "mid" ? " " : ""}起`;
+  const since = `${recent[0]!.label}${stage === "mid" ? " " : ""}起`;
   out.reading = out.moved ? `从 ${fmtNum(before, spec.digits)} ${out.delta > 0 ? "升" : "降"}到 ${fmtNum(after, spec.digits)}（${since}对比之前）` : `基本稳定，在 ${fmtNum(Math.min(before, after), spec.digits)}–${fmtNum(Math.max(before, after), spec.digits)} 之间`;
   if (fmtNum(before, spec.digits) === fmtNum(after, spec.digits)) out.reading = `基本稳定，约 ${fmtNum(after, spec.digits)}`;
   if (out.moved) out.tone = toneFor(metric, out.delta, input, before);

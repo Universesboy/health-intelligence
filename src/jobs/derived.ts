@@ -9,27 +9,33 @@ export const CUMULATIVE = new Set(["steps", "walking_running_distance", "flights
 /** Subjective scores copied from the check-in so trends and correlations read one table. */
 const CHECKIN_SCORES = ["readiness", "energy", "fatigue", "sleep_quality"] as const;
 
-/**
- * Uploads whose rows are totals of a whole week or longer, stored as if they were one day. Health Auto
- * Export does this when its time grouping is not hours or days (seen 2026-11-28 to 12-05: "96,287 steps
- * in a day"). One record beyond what a single day can hold gives the upload away; all its measurements are
- * then left out of the derived layer, averages included, because they carry the same wrong date. Sleep is
- * per night and stays. Nothing is deleted. Energy is in kcal.
- *
- * The verdict is kept on the upload (ingest_batches.coarse): a later upload of the same hours takes over
- * single rows, and the one row that gave the old upload away may be among them. An upload is processed and
- * recomputed in one go, so it is judged while all its rows are still its own.
- */
-const COARSE_ROW = `((metric = 'basal_energy' AND value > 6000) OR (metric = 'exercise_minutes' AND value > 1440)
-  OR (metric = 'active_energy' AND value > 12000) OR (metric = 'steps' AND value > 120000)
-  OR (((metric = 'steps' AND value > 60000) OR (metric = 'walking_running_distance' AND value > 45))
-    AND (SELECT COUNT(DISTINCT s.start_utc) FROM observations s WHERE s.batch_id = observations.batch_id) <= 2))`;
-// The last rule is for days a person could just about have: only an upload that holds nothing but one or two
-// moments is judged by it, never a day-by-day history with one very long day in it.
-const USABLE = "(batch_id IS NULL OR batch_id NOT IN (SELECT id FROM ingest_batches WHERE coarse = 1))";
+const QUOTED = [...CUMULATIVE].map((m) => `'${m}'`).join(",");
+/** UTC instant shifted to the clock where it was measured. */
+const LOCAL_CLOCK = (format: string) => `strftime('${format}', start_utc, COALESCE(utc_offset_min, 0) || ' minutes')`;
 
-/** True in SQL when the row starts at local midnight, where day totals are stamped. */
-const AT_MIDNIGHT = "strftime('%H:%M', start_utc, COALESCE(utc_offset_min, 0) || ' minutes') = '00:00'";
+/**
+ * How an upload groups its numbers, judged once, right after it is stored:
+ * - coarse: rows are totals of a whole week or longer, stored as if they were one day. Health Auto Export does
+ *   this when its time grouping is not hours or days (seen 2026-11-28 to 12-05: "96,287 steps in a day"). One
+ *   record beyond what a single day can hold gives it away. All its measurements are left out of the derived
+ *   layer, averages included, because they carry the same wrong date. Sleep is per night and stays.
+ * - days: every total is stamped at local midnight and stands for the whole day.
+ * - hours: anything finer. - empty: no measurements (workouts or sleep only).
+ * Nothing is deleted. The verdict is kept on the upload and never revised, because later uploads take over single
+ * rows: what an old upload still owns says nothing about how it was grouped. Energy is in kcal.
+ * 60,000 steps or 45 km is just possible in a day, so that only counts in an upload of one or two moments.
+ */
+const JUDGE_UPLOADS = `UPDATE ingest_batches SET grouping = (SELECT CASE
+    WHEN COUNT(*) = 0 THEN 'empty'
+    WHEN MAX((metric = 'basal_energy' AND value > 6000) OR (metric = 'exercise_minutes' AND value > 1440)
+      OR (metric = 'active_energy' AND value > 12000) OR (metric = 'steps' AND value > 120000)) THEN 'coarse'
+    WHEN MAX((metric = 'steps' AND value > 60000) OR (metric = 'walking_running_distance' AND value > 45))
+      AND COUNT(DISTINCT start_utc) <= 2 THEN 'coarse'
+    WHEN MIN(CASE WHEN metric IN (${QUOTED}) THEN ${LOCAL_CLOCK("%H:%M")} = '00:00' END) = 1 THEN 'days'
+    ELSE 'hours' END
+  FROM observations o WHERE o.batch_id = ingest_batches.id) WHERE grouping IS NULL AND status = 'processed'`;
+/** Typed entries have no upload. Rows of an upload that was deleted with its source are not used either. */
+const USABLE = "(batch_id IS NULL OR batch_id IN (SELECT id FROM ingest_batches WHERE grouping IS NOT 'coarse'))";
 
 /** Bump when the rules above change what old days should show: the hourly job then rebuilds all history once. */
 export const DERIVED_VERSION = 2; // 2: whole-week uploads ignored; hours named after different devices add up; no load before the first record
@@ -63,40 +69,37 @@ export async function recomputeDailyMetrics(db: D1Database, today: string, now: 
   const marks = cumulative.map(() => "?").join(",");
   const statements: D1PreparedStatement[] = [
     db.prepare("DELETE FROM daily_metrics WHERE local_date >= ?").bind(from),
-    db.prepare(`UPDATE ingest_batches SET coarse = 1 WHERE coarse IS NOT 1 AND id IN (
-      SELECT batch_id FROM observations WHERE local_date >= ? AND batch_id IS NOT NULL AND ${COARSE_ROW})`).bind(from),
-    db.prepare(`UPDATE ingest_batches SET coarse = 0 WHERE coarse IS NULL AND id IN (
-      SELECT batch_id FROM observations WHERE local_date >= ? AND batch_id IS NOT NULL)`).bind(from),
-    // Cumulative. iPhone and Watch are never added together for the same time.
-    // - Hourly rows (everything on the full hour): the largest value of each hour, then the sum. Health Auto
-    //   Export already merges devices and names whichever counted that hour ("Watch", "iPhone|Watch"), so one
-    //   day is spread over several labels. A row at midnight as large as all the rest is a day total that
-    //   overlaps the hours: it is used instead of them.
-    // - Anything else (single samples): sum per device label, then the largest device total.
+    db.prepare(JUDGE_UPLOADS),
+    // Cumulative. Three readings of the same day, and the largest wins; they overlap, so they are never added:
+    // - hours: the largest value of each hour, summed. Health Auto Export merges devices and names whichever
+    //   counted that hour ("Watch", "iPhone|Watch"), so one day is spread over several labels. Only when every
+    //   uploaded row is on the full hour; single samples of two devices would otherwise be added together.
+    // - days: a day total from an upload grouped by day.
+    // - per device label: sum, for single samples and typed entries (iPhone and Watch are never added).
     // Units are normalised on ingest; should one metric still arrive in two units on a day, only the
     // unit with the most samples is used (never averaged or labelled across units).
     db.prepare(
       `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
-       WITH rows AS (
-         SELECT local_date, metric, unit, start_utc, COALESCE(source_label, '') AS src, value, ${AT_MIDNIGHT} AS midnight
+       WITH day_uploads AS (SELECT id FROM ingest_batches WHERE grouping = 'days'),
+       kept AS (
+         SELECT local_date, metric, unit, start_utc, COALESCE(source_label, '') AS src, value, batch_id IS NULL AS typed,
+           batch_id IS NOT NULL AND batch_id IN (SELECT id FROM day_uploads) AS day_total, ${LOCAL_CLOCK("%M:%S")} = '00:00' AS on_hour
          FROM observations WHERE local_date >= ? AND metric IN (${marks}) AND ${USABLE}
        ), slots AS (
-         SELECT local_date, metric, unit, start_utc, MAX(value) AS v, COUNT(*) AS n, MAX(midnight) AS midnight,
-           strftime('%M:%S', start_utc) = '00:00' AS on_hour
-         FROM rows GROUP BY local_date, metric, unit, start_utc
-       ), days AS (
-         SELECT local_date, metric, unit, SUM(n) AS n, MIN(on_hour) AS hourly,
-           SUM(CASE WHEN midnight THEN v ELSE 0 END) AS first, SUM(CASE WHEN midnight THEN 0 ELSE v END) AS rest
-         FROM slots GROUP BY local_date, metric, unit
-       ), devices AS (
-         SELECT local_date, metric, unit, MAX(total) AS total FROM (
-           SELECT local_date, metric, unit, src, SUM(value) AS total FROM rows GROUP BY local_date, metric, unit, src
+         SELECT local_date, metric, unit, SUM(v) AS total, MIN(on_hour) AS on_hour FROM (
+           SELECT local_date, metric, unit, start_utc, MAX(value) AS v, MIN(on_hour) AS on_hour
+           FROM kept WHERE NOT day_total AND NOT typed GROUP BY local_date, metric, unit, start_utc
          ) GROUP BY local_date, metric, unit
+       ), readings AS (
+         SELECT local_date, metric, unit, total, 0 AS n FROM slots WHERE on_hour
+         UNION ALL SELECT local_date, metric, unit, SUM(value), COUNT(*) FROM kept WHERE NOT day_total GROUP BY local_date, metric, unit, src
+         UNION ALL SELECT local_date, metric, unit, value, 1 FROM kept WHERE day_total
        )
-       SELECT local_date, metric, CASE WHEN NOT hourly THEN total WHEN first >= rest THEN first ELSE first + rest END, unit, n, ?
-       FROM (SELECT d.*, x.total, ROW_NUMBER() OVER (PARTITION BY d.local_date, d.metric ORDER BY d.n DESC, d.unit) AS pick
-         FROM days d JOIN devices x ON x.local_date = d.local_date AND x.metric = d.metric AND x.unit = d.unit)
-       WHERE pick = 1`,
+       SELECT local_date, metric, total, unit, n, ? FROM (
+         SELECT local_date, metric, unit, MAX(total) AS total, SUM(n) AS n,
+           ROW_NUMBER() OVER (PARTITION BY local_date, metric ORDER BY SUM(n) DESC, unit) AS pick
+         FROM readings GROUP BY local_date, metric, unit
+       ) WHERE pick = 1`,
     ).bind(from, ...cumulative, now),
     db.prepare(
       `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)

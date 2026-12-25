@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "98a5e9aa-2134-4e65-9064-be3223446952",
+  "id": "26d6ef2b-b07c-4315-a0dc-273380c16481",
   "prevId": "8734b0e8-f465-44ea-b45c-265a4c00ea24",
   "tables": {
     "app_grants": {
@@ -653,9 +653,9 @@
           "notNull": false,
           "autoincrement": false
         },
-        "coarse": {
-          "name": "coarse",
-          "type": "integer",
+        "grouping": {
+          "name": "grouping",
+          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
