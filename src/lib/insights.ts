@@ -144,7 +144,7 @@ export function clockSpreadMinutes(clocks: string[]): number | null {
   return Math.sqrt(pick.reduce((a, b) => a + (b - mean) ** 2, 0) / pick.length);
 }
 
-export function sleepSeries(s: Series) {
+function sleepSeries(s: Series) {
   // Device sleep where present, otherwise self-report. Never averaged together.
   const device = new Map((s.sleep_hours_device ?? []).map((p) => [p.date, p.value]));
   const self = (s.sleep_hours_self ?? []).filter((p) => !device.has(p.date));

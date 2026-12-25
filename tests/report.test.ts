@@ -61,6 +61,36 @@ describe("staged report", () => {
     expect(m).toMatchObject({ ready: true, delta: -6, tone: "good" }); expect(m.buckets).toHaveLength(12);
     expect(metric(buildStage("long", input({ resting_heart_rate: run(5, 0, 54) })), "resting_heart_rate").unlock).toContain("每月至少 8 天");
   });
+  it("data that stopped weeks or months ago is dated, and drives neither headline nor advice", () => {
+    const mid = buildStage("mid", input({ sleep_hours_device: [...run(27, 21, 7.5), ...run(20, 14, 6.3)] }));
+    expect(mid.action).toBeNull(); expect(mid.findings).toEqual([]); expect(metric(mid, "sleep")).toMatchObject({ ready: false, tone: "neutral" });
+    expect(metric(mid, "sleep").reading).toContain("数据只到 12 月 10 日");
+    const long = buildStage("long", input({ resting_heart_rate: run(357, 300, (i) => (i > 328 ? 58 : 62)) }));
+    expect(long.action).toBeNull(); expect(long.findings).toEqual([]);
+  });
+  it("names where the comparison starts instead of calling old months recent", () => {
+    const m = metric(buildStage("long", input({ hrv_sdnn: [...run(300, 285, 70), ...run(250, 235, 72), ...run(20, 0, 50)] })), "hrv_sdnn");
+    expect(m.reading).toMatch(/12月起对比之前/);
+  });
+  it("never compares watch nights with written ones", () => {
+    const s = { sleep_hours_self: run(34, 7, 8), sleep_hours_device: run(6, 0, 7.1) };
+    const m = metric(buildStage("short", input(s)), "sleep");
+    expect(m).toMatchObject({ preliminary: true, delta: null, tone: "good" }); expect(m.value).toBeCloseTo(7.1);
+    expect(metric(buildStage("mid", input(s)), "sleep").value).toBe(8); // the watch has one week: the written nights are the only trend
+    expect(metric(buildStage("short", input({ sleep_hours_self: run(6, 0, 8) })), "sleep").value).toBe(8);
+  });
+  it("title, badge and detail agree", () => {
+    const noisy = [48, 52, 60, 68, 72];
+    const r = buildStage("short", input({ hrv_sdnn: run(34, 0, (i) => (i > 6 ? noisy[i % 5]! : 52)) }));
+    expect(metric(r, "hrv_sdnn")).toMatchObject({ moved: false, tone: "neutral" }); expect(r.findings[0]!.title).toBe("HRV 平均 52 ms");
+    const weeks = buildStage("mid", input({ sleep_hours_device: run(27, 0, (i) => (i > 20 ? 7.2 : i > 13 ? 7.1 : 6.9)) }));
+    expect(weeks.headline).toContain("最近平均每晚只睡 6.9 小时");
+    expect(metric(buildStage("short", input({ sleep_hours_device: run(6, 0, 6.96) })), "sleep").tone).toBe("good"); // shown as 7
+  });
+  it("weight is judged by the distance to the target", () => {
+    const tone = (after: number) => metric(buildStage("mid", input({ body_mass: run(27, 0, (i) => (i > 13 ? 71 : after)) }, { targetWeightKg: 70 })), "body_mass").tone;
+    expect([tone(70), tone(67.5), tone(73)]).toEqual(["good", "watch", "watch"]);
+  });
   it("loads far enough back on the first of a month", () => {
     expect(reportFrom("2026-12-01")).toBe("2025-12-01"); expect(reportFrom("2026-12-24")).toBe("2026-01-01");
   });
@@ -86,6 +116,34 @@ describe("whole-week uploads (seen 2026-11-28 to 12-05)", () => {
     const { raw, d1 } = setup(); await recomputeAll(d1, now, new Date().toISOString(), 60);
     expect([value(raw, "steps"), value(raw, "basal_energy"), value(raw, "resting_heart_rate"), value(raw, "body_mass")]).toEqual([9000, undefined, 58, 70]);
     expect((raw.prepare("SELECT COUNT(*) AS n FROM observations").get() as { n: number }).n).toBe(6);
+  });
+  it("stay out after hourly data has replaced the row that gave them away", async () => {
+    const { raw, d1 } = setup(); const at = new Date().toISOString(); await recomputeAll(d1, now, at, 60);
+    raw.prepare("UPDATE observations SET value = 70, batch_id = 'good' WHERE metric = 'basal_energy'").run();
+    await recomputeAll(d1, now, at, 60);
+    expect([value(raw, "steps"), value(raw, "basal_energy")]).toEqual([9000, 70]);
+  });
+  it("a day-by-day history with one 65,000-step day is kept, a lone 65,000 total is not", async () => {
+    const { raw, d1 } = setup(); raw.exec("DELETE FROM observations");
+    const put = (d: string, v: number, b: string) => raw.prepare(`INSERT INTO observations (id, metric, value, unit, start_utc, utc_offset_min, local_date, source_id, provenance, dedup_key, batch_id, updated_at)
+      VALUES (?, 'steps', ?, 'count', ?, -420, ?, 'hae', 'device_measured', ?, ?, 'x')`).run(crypto.randomUUID(), v, `${d}T07:00:00.000Z`, d, `${d}|${b}`, b);
+    for (let i = 30; i > 20; i--) put(addDays(now, -i), i === 30 ? 65000 : 8000, "good");
+    await recomputeAll(d1, now, new Date().toISOString(), 60); expect(value(raw, "steps")).toBe(65000);
+    raw.exec("DELETE FROM observations"); put(day, 65000, "week");
+    await recomputeAll(d1, now, new Date().toISOString(), 60); expect(value(raw, "steps")).toBeUndefined();
+  });
+  it("hours named after different devices add up; the same hour, a day total or single samples are not counted twice", async () => {
+    const { raw, d1 } = setup(); const at = new Date().toISOString();
+    const load = async (rows: [string, number, string][]) => {
+      raw.exec("DELETE FROM observations");
+      rows.forEach(([t, v, src], i) => raw.prepare(`INSERT INTO observations (id, metric, value, unit, start_utc, utc_offset_min, local_date, source_label, source_id, provenance, dedup_key, batch_id, updated_at)
+        VALUES (?, 'steps', ?, 'count', ?, -420, ?, ?, 'hae', 'device_measured', ?, 'good', 'x')`).run(crypto.randomUUID(), v, `${day}T${t}:00.000Z`, day, src, `k${i}`));
+      await recomputeAll(d1, now, at, 60); return value(raw, "steps");
+    };
+    expect(await load([["17:00", 1000, "Watch"], ["18:00", 2000, "iPhone|Watch"], ["19:00", 500, "iPhone"]])).toBe(3500);
+    expect(await load([["17:00", 1000, "Watch"], ["17:00", 900, "iPhone"], ["18:00", 2000, "Watch"]])).toBe(3000);
+    expect(await load([["07:00", 3500, "Watch|iPhone"], ["17:00", 1000, "Watch"], ["18:00", 2500, "Watch"]])).toBe(3500);
+    expect(await load([["17:03", 1000, "Watch"], ["17:05", 900, "iPhone"], ["18:10", 2000, "Watch"]])).toBe(3000);
   });
   it("history written by the old rules is rebuilt once", async () => {
     const { raw, d1 } = setup();

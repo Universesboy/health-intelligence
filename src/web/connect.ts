@@ -9,7 +9,6 @@ import qrcode from "qrcode-generator";
 import type { AppEnv } from "../lib/auth";
 import { newToken, sha256Hex } from "../lib/crypto";
 import { all, one } from "./data";
-import { COARSE_BATCHES_SQL } from "../jobs/derived";
 import { esc, page } from "./html";
 import { icon } from "./icons";
 
@@ -87,7 +86,7 @@ interface HaeState {
   active: { id: string; name: string; created_at: string; last_seen_at: string | null }[];
   lastSeen: string | null;
   lastProcessed: string | null;
-  /** The newest upload with measurements held whole-week totals instead of hours or days (see COARSE_BATCHES_SQL). */
+  /** The newest upload with measurements held whole-week totals instead of hours or days (ingest_batches.coarse). */
   coarse: boolean;
 }
 
@@ -102,9 +101,8 @@ export async function haeState(db: D1Database): Promise<HaeState> {
     `SELECT MAX(b.received_at) AS t FROM ingest_batches b JOIN sources s ON s.id = b.source_id
      WHERE s.kind = 'health_auto_export' AND b.status = 'processed'`);
   const coarse = await one<{ bad: number }>(db,
-    `SELECT b.id IN (${COARSE_BATCHES_SQL}) AS bad FROM ingest_batches b JOIN sources s ON s.id = b.source_id
-     WHERE s.kind = 'health_auto_export' AND b.status = 'processed' AND EXISTS (SELECT 1 FROM observations o WHERE o.batch_id = b.id)
-     ORDER BY b.received_at DESC LIMIT 1`);
+    `SELECT b.coarse AS bad FROM ingest_batches b JOIN sources s ON s.id = b.source_id
+     WHERE s.kind = 'health_auto_export' AND b.status = 'processed' AND b.coarse IS NOT NULL ORDER BY b.received_at DESC LIMIT 1`);
   return { active, lastSeen, lastProcessed: done?.t ?? null, coarse: Boolean(coarse?.bad) };
 }
 

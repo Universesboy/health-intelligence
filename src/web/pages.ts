@@ -533,13 +533,15 @@ ${leftovers.length ? `<div class="notice info" style="margin-top:12px">${icon("i
       ["resting_heart_rate", "heart", "静息心率", "越低通常说明恢复越好，看你自己的变化", "bpm", 0, "var(--series-body)"],
       ["hrv_sdnn", "heart", "HRV", "没有通用标准，只和你自己比", "ms", 0, "var(--series-recovery)"],
       ["exercise_minutes", "dumbbell", "锻炼时间", "包含上课时手表算作锻炼的时间", "分钟", 0, "var(--series-activity)"],
-      ["active_energy", "dumbbell", "活动能量", "手表估算值", "kcal", 0, "var(--series-load)"],
+      ["active_energy", "dumbbell", "活动能量", "手机和手表的估算值", "kcal", 0, "var(--series-load)"],
       ["heart_rate", "heart", "全天平均心率", "包含上课和运动时", "bpm", 0, "var(--series-body)"],
       ["spo2_pct", "heart", "血氧", "手表估算值", "%", 1, "var(--series-recovery)"],
       ["respiratory_rate", "moon", "呼吸频率", "多在睡眠时测量", "次/分钟", 1, "var(--series-sleep)"],
       ["vo2_max", "footprints", "最大摄氧量", "手表估算值", "mL/kg/min", 1, "var(--series-activity)"],
     ];
-    const watchCards = watch.filter(([m]) => series[m]?.length).map(([m, ic, title, sub, unit, digits, color]) => {
+    // An iPhone alone also reports active energy: only a metric nothing but a watch measures proves there is watch data.
+    const hasWatch = watch.some(([m]) => m !== "active_energy" && series[m]?.length);
+    const watchCards = !hasWatch ? "" : watch.filter(([m]) => series[m]?.length).map(([m, ic, title, sub, unit, digits, color]) => {
       const spec = { points: series[m]!, from, to: today, color, label: title, unit, digits, band: band(m) };
       return card(m, `${icon(ic, 18)} ${title}`, sub, m === "exercise_minutes" || m === "active_energy" ? barChart(spec) : trendChart(spec), stat(m, digits, unit));
     }).join("");

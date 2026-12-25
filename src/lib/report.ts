@@ -6,7 +6,7 @@
 // Pure functions over daily values; missing days stay missing and no number here comes from a model.
 import { addDays } from "./time";
 import { median, BASELINE_MIN_DAYS } from "./stats";
-import { sleepSeries, type Point, type Series, type Tone } from "./insights";
+import { type Point, type Series, type Tone } from "./insights";
 
 export const STAGES = ["short", "mid", "long"] as const;
 export type Stage = (typeof STAGES)[number];
@@ -66,6 +66,10 @@ export interface MetricReport {
   buckets: Bucket[];
   /** Later part minus earlier part (mid, long) or this week minus the comparison (short). */
   delta: number | null;
+  /** The change is large enough to mention (beyond minDelta and, against a personal baseline, your usual spread). */
+  moved: boolean;
+  /** The level the reading talks about: the whole week (short), the later part (mid, long). */
+  level: number | null;
   /** Judged against public ranges because the personal baseline is not ready. */
   preliminary: boolean;
 }
@@ -103,8 +107,17 @@ function daysBetween(from: string, to: string) {
 const later = (a: string, b: string) => (a > b ? a : b);
 const earlierOf = (a: string, b: string) => (a < b ? a : b);
 
-function pointsFor(metric: ReportMetric, s: Series): Point[] {
-  if (metric === "sleep") return sleepSeries(s);
+/**
+ * One kind of sleep per report. People write down more hours than a watch measures, so comparing watch nights
+ * with written ones would show a drop that never happened. The kind with enough data wins, the watch first.
+ */
+function sleepKind(s: Series, enough: (p: Point[]) => boolean): Point[] {
+  const device = s.sleep_hours_device ?? []; const self = s.sleep_hours_self ?? [];
+  return enough(device) ? device : enough(self) ? self : device.length ? device : self;
+}
+
+function pointsFor(metric: ReportMetric, s: Series, enough: (p: Point[]) => boolean): Point[] {
+  if (metric === "sleep") return sleepKind(s, enough);
   if (metric === "teaching") return s.coaching_minutes ?? [];
   return s[metric] ?? [];
 }
@@ -148,9 +161,12 @@ export function reportFrom(today: string): string {
 }
 
 function toneFor(metric: ReportMetric, delta: number, input: ReportInput, from: number): Tone {
+  // Judged by the distance to the target, so losing far more than planned is not praised.
   if (metric === "body_mass") {
     const t = input.targetWeightKg;
-    return t == null || t === from ? "neutral" : Math.sign(delta) === Math.sign(t - from) ? "good" : "watch";
+    if (t == null) return "neutral";
+    const gap = Math.abs(from + delta - t) - Math.abs(from - t);
+    return gap === 0 ? "neutral" : gap < 0 ? "good" : "watch";
   }
   const h = REPORT_METRICS[metric].higherIs;
   if (metric === "teaching") return delta > 0 && delta >= from * 0.25 ? "watch" : "neutral";
@@ -160,7 +176,7 @@ function toneFor(metric: ReportMetric, delta: number, input: ReportInput, from: 
 /** Reading against a public range. Null when none exists (HRV, steps, weight): then we say so. */
 function reference(metric: ReportMetric, value: number): { tone: Tone; text: string } | null {
   if (metric === "sleep") {
-    return value < SLEEP_REFERENCE_H ? { tone: "watch", text: `低于成人建议的每晚 ${SLEEP_REFERENCE_H} 小时` } : { tone: "good", text: `达到成人建议的每晚 ${SLEEP_REFERENCE_H} 小时` };
+    return shortSleep(value) ? { tone: "watch", text: `低于成人建议的每晚 ${SLEEP_REFERENCE_H} 小时` } : { tone: "good", text: `达到成人建议的每晚 ${SLEEP_REFERENCE_H} 小时` };
   }
   if (metric === "resting_heart_rate") {
     if (value > RESTING_HR_HIGH) return { tone: "watch", text: "高于成人常见范围 60–100，持续这样建议问医生" };
@@ -169,6 +185,9 @@ function reference(metric: ReportMetric, value: number): { tone: Tone; text: str
   if (metric === "readiness") return value < 2.5 ? { tone: "watch", text: "你自己觉得恢复偏差" } : { tone: "neutral", text: "你自己的感受评分" };
   return null;
 }
+
+/** Compared as shown: 6.96 reads "7 小时" and must not be called less than 7. */
+const shortSleep = (hours: number) => Number(hours.toFixed(REPORT_METRICS.sleep.digits)) < SLEEP_REFERENCE_H;
 
 const NO_REFERENCE: Partial<Record<ReportMetric, string>> = {
   hrv_sdnn: "HRV 没有通用标准，只和你自己比", exercise_minutes: "包含上课时手表算作锻炼的时间", steps: "包含上课走动", teaching: "来自 Coachchalk 已完成的课",
@@ -180,8 +199,8 @@ function base(metric: ReportMetric, points: Point[]): Pick<MetricReport, "metric
 }
 
 function shortMetric(metric: ReportMetric, input: ReportInput): MetricReport {
-  const spec = REPORT_METRICS[metric]; const points = pointsFor(metric, input.series);
-  const end = lastDay(metric, input.today); const from = addDays(end, -6);
+  const spec = REPORT_METRICS[metric]; const end = lastDay(metric, input.today); const from = addDays(end, -6);
+  const points = pointsFor(metric, input.series, (p) => within(p, from, end).length >= MIN_DAYS.short);
   const { value, n } = summarise(metric, points, from, end, input);
   const need = metric === "teaching" ? MIN_TEACHING_DAYS.short : MIN_DAYS.short;
   const daily = new Map(within(points, from, end).map((p) => [p.date, p.value]));
@@ -191,10 +210,11 @@ function shortMetric(metric: ReportMetric, input: ReportInput): MetricReport {
     const v = raw ?? (known ? 0 : undefined);
     return { from: d, to: d, label: `${Number(d.slice(8))}日`, n: v === undefined ? 0 : 1, value: v === undefined ? null : metric === "teaching" ? v / 60 : v };
   });
-  const out: MetricReport = { ...base(metric, points), value, n, ready: value !== null && n >= need, tone: "neutral", reading: "", unlock: null, buckets, delta: null, preliminary: false };
+  const out: MetricReport = { ...base(metric, points), value, n, ready: value !== null && n >= need, tone: "neutral", reading: "", unlock: null, buckets, delta: null, moved: false, level: null, preliminary: false };
   if (value === null) { out.unlock = `有 ${need} 天数据就能看`; return out; }
   if (!out.ready) { out.reading = `目前 ${n} 天`; out.unlock = `再有 ${need - n} 天就能给出小结`; return out; }
 
+  out.level = value;
   const ref = reference(metric, value);
   // Personal baseline: the 28 days before this week, at least 14 of them with data.
   const earlier = within(points, addDays(from, -28), addDays(from, -1)).map((p) => p.value);
@@ -213,9 +233,9 @@ function shortMetric(metric: ReportMetric, input: ReportInput): MetricReport {
   }
   if (against) {
     out.delta = value - against.value;
-    const moved = Math.abs(out.delta) >= Math.max(spec.minDelta, against.spread);
-    out.reading = moved ? `比${against.words}（${fmtNum(against.value, spec.digits)}）${out.delta > 0 ? "高" : "低"} ${fmtNum(Math.abs(out.delta), spec.digits)}` : `和${against.words}（${fmtNum(against.value, spec.digits)}）差不多`;
-    if (moved) out.tone = toneFor(metric, out.delta, input, against.value);
+    out.moved = Math.abs(out.delta) >= Math.max(spec.minDelta, against.spread);
+    out.reading = out.moved ? `比${against.words}（${fmtNum(against.value, spec.digits)}）${out.delta > 0 ? "高" : "低"} ${fmtNum(Math.abs(out.delta), spec.digits)}` : `和${against.words}（${fmtNum(against.value, spec.digits)}）差不多`;
+    if (out.moved) out.tone = toneFor(metric, out.delta, input, against.value);
   }
   if (ref) {
     out.reading = out.reading ? `${out.reading}；${ref.text}` : ref.text;
@@ -226,41 +246,49 @@ function shortMetric(metric: ReportMetric, input: ReportInput): MetricReport {
 }
 
 function trendMetric(stage: "mid" | "long", metric: ReportMetric, input: ReportInput): MetricReport {
-  const spec = REPORT_METRICS[metric]; const points = pointsFor(metric, input.series);
-  const end = lastDay(metric, input.today);
-  const need = metric === "teaching" ? MIN_TEACHING_DAYS[stage] : MIN_DAYS[stage];
-  const buckets: Bucket[] = bucketRanges(stage, end).map((r) => {
+  const spec = REPORT_METRICS[metric]; const end = lastDay(metric, input.today);
+  const need = metric === "teaching" ? MIN_TEACHING_DAYS[stage] : MIN_DAYS[stage]; const ranges = bucketRanges(stage, end);
+  const points = pointsFor(metric, input.series, (p) => ranges.filter((r) => within(p, r.from, r.to).length >= need).length >= 2);
+  const buckets: Bucket[] = ranges.map((r) => {
     const s = summarise(metric, points, r.from, r.to, input);
     return { ...r, n: s.n, value: s.n >= need ? s.value : null };
   });
   const whole = summarise(metric, points, buckets[0]!.from, end, input);
   const valid = buckets.filter((b) => b.value !== null);
   const unit = stage === "mid" ? "周" : "个月";
-  const out: MetricReport = { ...base(metric, points), value: whole.value, n: whole.n, ready: valid.length >= 2, tone: "neutral", reading: "", unlock: null, buckets, delta: null, preliminary: false };
+  const out: MetricReport = { ...base(metric, points), value: whole.value, n: whole.n, ready: valid.length >= 2, tone: "neutral", reading: "", unlock: null, buckets, delta: null, moved: false, level: null, preliminary: false };
   if (!out.ready) {
     const more = 2 - valid.length;
     out.reading = whole.n ? `目前 ${whole.n} 天` : "";
     out.unlock = `再有 ${more} ${unit}（${metric === "teaching" && stage === "mid" ? "整周" : `每${stage === "mid" ? "周" : "月"}至少 ${need} 天`}）就能看变化`;
     return out;
   }
+  // Nothing in the last two weeks (months): what is left describes the past and must not drive today's advice.
+  if (!buckets.slice(-2).some((b) => b.value !== null)) {
+    out.ready = false;
+    const stop = points.filter((p) => p.date <= end).at(-1)?.date ?? valid.at(-1)!.to;
+    out.reading = `数据只到 ${Number(stop.slice(5, 7))} 月 ${Number(stop.slice(8))} 日，这是当时的平均`; out.unlock = "恢复记录后就能继续看变化";
+    return out;
+  }
   const cut = valid.length - Math.floor(valid.length / 2);
   const before = mean(valid.slice(0, cut).map((b) => b.value!)); const after = mean(valid.slice(cut).map((b) => b.value!));
   out.delta = after - before;
-  const moved = Math.abs(out.delta) >= spec.minDelta;
-  const lead = stage === "mid" ? `后 ${valid.length - cut} 周` : `最近 ${valid.length - cut} 个月`;
-  out.reading = moved ? `从 ${fmtNum(before, spec.digits)} ${out.delta > 0 ? "升" : "降"}到 ${fmtNum(after, spec.digits)}（${lead}对比之前）` : `基本稳定，在 ${fmtNum(Math.min(before, after), spec.digits)}–${fmtNum(Math.max(before, after), spec.digits)} 之间`;
+  out.level = after; out.moved = Math.abs(out.delta) >= spec.minDelta;
+  // Named by date: with gaps in between, "the last 2 months" could reach back half a year.
+  const since = `${valid[cut]!.label}${stage === "mid" ? " " : ""}起`;
+  out.reading = out.moved ? `从 ${fmtNum(before, spec.digits)} ${out.delta > 0 ? "升" : "降"}到 ${fmtNum(after, spec.digits)}（${since}对比之前）` : `基本稳定，在 ${fmtNum(Math.min(before, after), spec.digits)}–${fmtNum(Math.max(before, after), spec.digits)} 之间`;
   if (fmtNum(before, spec.digits) === fmtNum(after, spec.digits)) out.reading = `基本稳定，约 ${fmtNum(after, spec.digits)}`;
-  if (moved) out.tone = toneFor(metric, out.delta, input, before);
-  if (metric === "sleep" && after < SLEEP_REFERENCE_H) { out.tone = "watch"; out.reading += `；低于建议的 ${SLEEP_REFERENCE_H} 小时`; }
+  if (out.moved) out.tone = toneFor(metric, out.delta, input, before);
+  if (metric === "sleep" && shortSleep(after)) { out.tone = "watch"; out.reading += `；低于建议的 ${SLEEP_REFERENCE_H} 小时`; }
   return out;
 }
 
 function titleFor(stage: Stage, m: MetricReport): string {
-  const now = m.value === null ? "" : fmtNum(m.value, m.digits);
-  const moved = m.delta !== null && Math.abs(m.delta) >= REPORT_METRICS[m.metric].minDelta;
-  if (m.metric === "sleep" && m.tone === "watch" && (m.value ?? 9) < SLEEP_REFERENCE_H) return `平均每晚只睡 ${now} 小时`;
-  if (!moved) return `${m.label}${stage === "short" ? `平均 ${now} ${m.unit}` : "基本稳定"}`;
-  return `${m.label}${/[A-Za-z]$/.test(m.label) ? " " : ""}${m.delta! > 0 ? "在上升" : "在下降"}`;
+  const now = m.level === null ? "" : fmtNum(m.level, m.digits);
+  if (m.metric === "sleep" && m.level !== null && shortSleep(m.level)) return `${stage === "short" ? "" : "最近"}平均每晚只睡 ${now} 小时`;
+  const name = /[A-Za-z]$/.test(m.label) ? `${m.label} ` : m.label;
+  if (!m.moved) return `${name}${stage === "short" ? `平均 ${now} ${m.unit}` : "基本稳定"}`;
+  return `${name}${m.delta! > 0 ? "在上升" : "在下降"}`;
 }
 
 const ACTION: Partial<Record<ReportMetric, (i: ReportInput) => { title: string; detail: string }>> = {
@@ -280,7 +308,7 @@ export function buildStage(stage: Stage, input: ReportInput): StageReport {
 
   const findings: StageFinding[] = [];
   const teach = get("teaching"); const sleep = get("sleep");
-  const paired = teach?.tone === "watch" && sleep?.delta != null && sleep.delta <= -REPORT_METRICS.sleep.minDelta;
+  const paired = teach?.tone === "watch" && sleep?.moved && sleep.delta! < 0;
   if (paired) {
     // The one link a coach cares about most. Stated as happening together, not as cause.
     findings.push({ metric: "sleep", tone: "watch", title: "课多了，同时睡得少了", detail: `教学${teach!.reading}；睡眠${sleep!.reading}。两者同时发生，不一定是因果。` });

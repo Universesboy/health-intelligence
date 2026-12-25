@@ -30,7 +30,7 @@ function badge(m: MetricReport) {
   if (!m.ready) return "";
   const word = m.tone === "good" ? ["success", "不错"] : m.tone === "watch" || m.tone === "alert" ? ["warning", "留意"] : ["neutral", "平稳"];
   if (m.tone === "neutral" && m.delta === null) return ""; // nothing was compared, so nothing can be called steady
-  return `<span class="badge ${word[0]}">${m.tone === "neutral" && Math.abs(m.delta!) >= REPORT_METRICS[m.metric].minDelta ? "有变化" : word[1]}</span>`;
+  return `<span class="badge ${word[0]}">${m.tone === "neutral" && m.moved ? "有变化" : word[1]}</span>`;
 }
 
 function card(stage: Stage, m: MetricReport) {
