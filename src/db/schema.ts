@@ -31,6 +31,7 @@ export const ingestBatches = sqliteTable("ingest_batches", {
   recordsUpserted: integer("records_upserted"),
   recordsSkipped: integer("records_skipped"),
   error: text("error"), // never contains health values
+  grouping: text("grouping"), // hours | days | coarse | empty; null = not judged yet (see jobs/derived.ts)
 }, (t) => [index("idx_batches_source_time").on(t.sourceId, t.receivedAt)]);
 
 /**
@@ -55,6 +56,7 @@ export const observations = sqliteTable("observations", {
   batchId: text("batch_id"),
   updatedAt: text("updated_at").notNull(),
 }, (t) => [
+  index("idx_obs_batch").on(t.batchId),
   uniqueIndex("idx_obs_dedup").on(t.dedupKey),
   index("idx_obs_metric_date").on(t.metric, t.localDate),
 ]);

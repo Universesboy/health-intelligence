@@ -9,6 +9,37 @@ export const CUMULATIVE = new Set(["steps", "walking_running_distance", "flights
 /** Subjective scores copied from the check-in so trends and correlations read one table. */
 const CHECKIN_SCORES = ["readiness", "energy", "fatigue", "sleep_quality"] as const;
 
+const QUOTED = [...CUMULATIVE].map((m) => `'${m}'`).join(",");
+/** UTC instant shifted to the clock where it was measured. */
+const LOCAL_CLOCK = (format: string) => `strftime('${format}', start_utc, COALESCE(utc_offset_min, 0) || ' minutes')`;
+
+/**
+ * How an upload groups its numbers, judged once, right after it is stored:
+ * - coarse: rows are totals of a whole week or longer, stored as if they were one day. Health Auto Export does
+ *   this when its time grouping is not hours or days (seen 2026-11-28 to 12-05: "96,287 steps in a day"). One
+ *   record beyond what a single day can hold gives it away. All its measurements are left out of the derived
+ *   layer, averages included, because they carry the same wrong date. Sleep is per night and stays.
+ * - days: every total is stamped at local midnight and stands for the whole day.
+ * - hours: anything finer. - empty: no measurements (workouts or sleep only).
+ * Nothing is deleted. The verdict is kept on the upload and never revised, because later uploads take over single
+ * rows: what an old upload still owns says nothing about how it was grouped. Energy is in kcal.
+ * 60,000 steps or 45 km is just possible in a day, so that only counts in an upload of one or two moments.
+ */
+const JUDGE_UPLOADS = `UPDATE ingest_batches SET grouping = (SELECT CASE
+    WHEN COUNT(*) = 0 THEN 'empty'
+    WHEN MAX((metric = 'basal_energy' AND value > 6000) OR (metric = 'exercise_minutes' AND value > 1440)
+      OR (metric = 'active_energy' AND value > 12000) OR (metric = 'steps' AND value > 120000)) THEN 'coarse'
+    WHEN MAX((metric = 'steps' AND value > 60000) OR (metric = 'walking_running_distance' AND value > 45))
+      AND COUNT(DISTINCT start_utc) <= 2 THEN 'coarse'
+    WHEN MIN(CASE WHEN metric IN (${QUOTED}) THEN ${LOCAL_CLOCK("%H:%M")} = '00:00' END) = 1 THEN 'days'
+    ELSE 'hours' END
+  FROM observations o WHERE o.batch_id = ingest_batches.id) WHERE grouping IS NULL AND status = 'processed'`;
+/** Typed entries have no upload. Rows of an upload that was deleted with its source are not used either. */
+const USABLE = "(batch_id IS NULL OR batch_id IN (SELECT id FROM ingest_batches WHERE grouping IS NOT 'coarse'))";
+
+/** Bump when the rules above change what old days should show: the hourly job then rebuilds all history once. */
+export const DERIVED_VERSION = 2; // 2: whole-week uploads ignored; hours named after different devices add up; no load before the first record
+
 /** Longest history recomputed after an import (about three years). */
 export const MAX_RECOMPUTE_DAYS = 1100;
 
@@ -38,28 +69,44 @@ export async function recomputeDailyMetrics(db: D1Database, today: string, now: 
   const marks = cumulative.map(() => "?").join(",");
   const statements: D1PreparedStatement[] = [
     db.prepare("DELETE FROM daily_metrics WHERE local_date >= ?").bind(from),
-    // Cumulative: sum per device label, then take the largest device total for the day.
-    // Conservative on purpose: if iPhone and Watch both report steps separately we never add them together.
+    db.prepare(JUDGE_UPLOADS),
+    // Cumulative. Three readings of the same day, and the largest wins; they overlap, so they are never added:
+    // - hours: the largest value of each hour, summed. Health Auto Export merges devices and names whichever
+    //   counted that hour ("Watch", "iPhone|Watch"), so one day is spread over several labels. Only when every
+    //   uploaded row is on the full hour; single samples of two devices would otherwise be added together.
+    // - days: a day total from an upload grouped by day.
+    // - per device label: sum, for single samples and typed entries (iPhone and Watch are never added).
     // Units are normalised on ingest; should one metric still arrive in two units on a day, only the
     // unit with the most samples is used (never averaged or labelled across units).
     db.prepare(
       `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
+       WITH day_uploads AS (SELECT id FROM ingest_batches WHERE grouping = 'days'),
+       kept AS (
+         SELECT local_date, metric, unit, start_utc, COALESCE(source_label, '') AS src, value, batch_id IS NULL AS typed,
+           batch_id IS NOT NULL AND batch_id IN (SELECT id FROM day_uploads) AS day_total, ${LOCAL_CLOCK("%M:%S")} = '00:00' AS on_hour
+         FROM observations WHERE local_date >= ? AND metric IN (${marks}) AND ${USABLE}
+       ), slots AS (
+         SELECT local_date, metric, unit, SUM(v) AS total, MIN(on_hour) AS on_hour FROM (
+           SELECT local_date, metric, unit, start_utc, MAX(value) AS v, MIN(on_hour) AS on_hour
+           FROM kept WHERE NOT day_total AND NOT typed GROUP BY local_date, metric, unit, start_utc
+         ) GROUP BY local_date, metric, unit
+       ), readings AS (
+         SELECT local_date, metric, unit, total, 0 AS n FROM slots WHERE on_hour
+         UNION ALL SELECT local_date, metric, unit, SUM(value), COUNT(*) FROM kept WHERE NOT day_total GROUP BY local_date, metric, unit, src
+         UNION ALL SELECT local_date, metric, unit, value, 1 FROM kept WHERE day_total
+       )
        SELECT local_date, metric, total, unit, n, ? FROM (
          SELECT local_date, metric, unit, MAX(total) AS total, SUM(n) AS n,
            ROW_NUMBER() OVER (PARTITION BY local_date, metric ORDER BY SUM(n) DESC, unit) AS pick
-         FROM (
-           SELECT local_date, metric, unit, COALESCE(source_label, '') AS src, SUM(value) AS total, COUNT(*) AS n
-           FROM observations WHERE local_date >= ? AND metric IN (${marks})
-           GROUP BY local_date, metric, unit, src
-         ) GROUP BY local_date, metric, unit
+         FROM readings GROUP BY local_date, metric, unit
        ) WHERE pick = 1`,
-    ).bind(now, from, ...cumulative),
+    ).bind(from, ...cumulative, now),
     db.prepare(
       `INSERT INTO daily_metrics (local_date, metric, value, unit, samples, computed_at)
        SELECT local_date, metric, v, unit, n, ? FROM (
          SELECT local_date, metric, unit, AVG(value) AS v, COUNT(*) AS n,
            ROW_NUMBER() OVER (PARTITION BY local_date, metric ORDER BY COUNT(*) DESC, unit) AS pick
-         FROM observations WHERE local_date >= ? AND metric NOT IN (${marks})
+         FROM observations WHERE local_date >= ? AND metric NOT IN (${marks}) AND ${USABLE}
          GROUP BY local_date, metric, unit
        ) WHERE pick = 1`,
     ).bind(now, from, ...cumulative),
@@ -129,14 +176,19 @@ export async function recomputeBaselines(db: D1Database, today: string, now: str
 
 export async function recomputeLoad(db: D1Database, today: string, now: string, days = RECOMPUTE_DAYS) {
   const from = addDays(today, -(days + 28));
-  const [coaching, workouts, checkins] = await Promise.all([
+  const [coaching, workouts, checkins, start] = await Promise.all([
     db.prepare("SELECT local_date, teaching_min AS minutes FROM work_daily WHERE local_date >= ?")
       .bind(from).all<{ local_date: string; minutes: number }>(),
     db.prepare("SELECT local_date, duration_s, rpe FROM workouts WHERE local_date >= ?")
       .bind(from).all<{ local_date: string; duration_s: number; rpe: number | null }>(),
     db.prepare("SELECT local_date, coaching_intensity FROM daily_checkins WHERE local_date >= ?")
       .bind(from).all<{ local_date: string; coaching_intensity: number | null }>(),
+    // Days before anything was ever recorded are unknown, not rest days: counting them as 0 load made the
+    // first weeks look like a sharp rise.
+    db.prepare("SELECT MIN(d) AS d FROM (SELECT MIN(local_date) AS d FROM work_daily UNION ALL SELECT MIN(local_date) FROM workouts)")
+      .first<{ d: string | null }>(),
   ]);
+  const first = start?.d ?? null;
   const minutesByDay = new Map((coaching.results ?? []).map((r) => [r.local_date, r.minutes]));
   const intensityByDay = new Map((checkins.results ?? []).map((r) => [r.local_date, r.coaching_intensity]));
   const sessionsByDay = new Map<string, { minutes: number; rpe: number | null }[]>();
@@ -154,7 +206,7 @@ export async function recomputeLoad(db: D1Database, today: string, now: string, 
     const sessions = sessionsByDay.get(d) ?? [];
     const tLoad = trainingLoad(sessions);
     const tMin = sessions.reduce((a, s) => a + s.minutes, 0);
-    totals.set(d, cLoad === null || tLoad === null ? null : cLoad + tLoad);
+    totals.set(d, first === null || d < first || cLoad === null || tLoad === null ? null : cLoad + tLoad);
     rows.push({ day: d, cMin, cLoad, tMin, tLoad });
   }
 
@@ -201,4 +253,14 @@ export const MAX_BACKDATE_DAYS = 31;
 export function daysBack(today: string, earliest: string | null): number {
   if (!earliest || earliest >= today) return RECOMPUTE_DAYS;
   return Math.ceil((Date.parse(`${today}T12:00:00Z`) - Date.parse(`${earliest}T12:00:00Z`)) / 86_400_000) + 1;
+}
+
+/** Rebuild all history once after DERIVED_VERSION changes; otherwise the hourly job only covers the last days. */
+export async function rebuildIfOutdated(db: D1Database, today: string, now: string): Promise<boolean> {
+  const key = `v${DERIVED_VERSION}`;
+  if (await db.prepare("SELECT 1 AS x FROM job_runs WHERE job = 'derived_rebuild' AND run_key = ? AND status = 'ok'").bind(key).first()) return false;
+  const oldest = await db.prepare("SELECT MIN(local_date) AS d FROM daily_metrics").first<{ d: string | null }>();
+  await recomputeTouched(db, today, [oldest?.d], now, 3660);
+  await db.prepare("INSERT OR REPLACE INTO job_runs (job, run_key, status) VALUES ('derived_rebuild', ?, 'ok')").bind(key).run();
+  return true;
 }

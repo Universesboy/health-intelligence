@@ -37,6 +37,11 @@ describe("HAE deep link", () => {
       expect(special.has(key) || key in METRICS, m).toBe(true);
     }
   });
+  it("today has its own automation: the 7-day one stops at yesterday", () => {
+    const p = (kind: "metrics" | "today") => new URL(haeDeepLink({ url: "https://h/ingest/hae", token: "c", kind }).replace("com.HealthExport://", "https://x/")).searchParams;
+    expect([p("metrics").get("period"), p("today").get("period")]).toEqual(["previous7days", "today"]);
+    expect(p("today").get("metrics")).toBe(p("metrics").get("metrics")); expect(p("today").get("interval")).toBe("hours");
+  });
   it("adds Access headers only when configured", () => {
     const w = haeDeepLink({ url: "https://h/ingest/hae", token: "b".repeat(64), kind: "workouts", access: { id: "id1", secret: "s1" } });
     expect(w).toContain("datatype=workouts");

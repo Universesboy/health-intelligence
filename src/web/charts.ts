@@ -122,6 +122,34 @@ function frame(h: number, s: ChartSpec, inner: string, n: number) {
   return `<svg class="chart"${n ? ' tabindex="0"' : ""} viewBox="0 0 ${W} ${h}" role="img" aria-label="${esc(s.label)}，${n} 天有数据">${inner}</svg>`;
 }
 
+/** One bar per day, week or month with its value on top. A period without enough data is a dashed slot, never a zero. */
+export function bucketChart(b: { label: string; from: string; value: number | null }[], color: string, label: string, unit: string, digits: number): string {
+  const h = 150; const top = 24; const bottom = 26; const slot = W / b.length; const bw = Math.min(56, slot * 0.62);
+  const values = b.map((x) => x.value).filter((v): v is number => v !== null);
+  // Heart rate or weight barely moves against zero: those become dots on a line with their own range,
+  // because a bar that does not start at zero exaggerates the change.
+  const hi = Math.max(...values, 0) || 1; const min = values.length ? Math.min(...values) : 0;
+  const lo = min > hi * 0.6 ? min - (hi - min || hi * 0.1) * 1.2 : 0;
+  const y = (v: number) => top + (1 - (v - lo) / (hi - lo)) * (h - top - bottom);
+  let path = ""; let open = false;
+  if (lo > 0) b.forEach((x, i) => { if (x.value === null) { open = false; return; } path += `${open ? "L" : "M"}${(slot * i + slot / 2).toFixed(1)},${y(x.value).toFixed(1)}`; open = true; });
+  const body = (path ? `<path d="${path}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linejoin="round"/>` : "") + b.map((x, i) => {
+    const cx = slot * i + slot / 2; const left = (cx - bw / 2).toFixed(1);
+    const name = `<text x="${cx.toFixed(1)}" y="${h - 6}" text-anchor="middle">${esc(x.label)}</text>`;
+    if (x.value === null) return `<rect class="gap" x="${left}" y="${h - bottom - 14}" width="${bw.toFixed(1)}" height="14" rx="4"/>${name}`;
+    const t = y(x.value);
+    const mark = lo > 0 ? `<circle cx="${cx.toFixed(1)}" cy="${t.toFixed(1)}" r="5" fill="${color}"/>`
+      : `<rect x="${left}" y="${t.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(2, h - bottom - t).toFixed(1)}" rx="4" fill="${color}"/>`;
+    return `${mark}<text class="val" x="${cx.toFixed(1)}" y="${(t - (lo > 0 ? 11 : 6)).toFixed(1)}" text-anchor="middle">${compact(x.value, digits)}</text>${name}`;
+  }).join("");
+  const said = b.map((x) => `${x.label} ${x.value === null ? "数据不足" : `${fmt(x.value, digits)} ${unit}`}`).join("，");
+  return `<svg class="chart buckets" viewBox="0 0 ${W} ${h}" role="img" aria-label="${esc(`${label}：${said}`)}">${body}</svg>`;
+}
+/** 12,345 -> 1.2万: twelve labels have to fit side by side on a phone. */
+function compact(v: number, digits: number) {
+  return v >= 10_000 ? `${(v / 10_000).toFixed(1)}万` : fmt(v, digits);
+}
+
 /** Tiny line for tiles. Gaps stay gaps. */
 export function sparkline(points: Point[], from: string, to: string, color: string): string {
   const pts = points.filter((p) => p.date >= from && p.date <= to);

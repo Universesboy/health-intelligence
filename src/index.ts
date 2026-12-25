@@ -7,10 +7,11 @@ import { newToken, sha256Hex } from "./lib/crypto";
 import { localDate, localStamp } from "./lib/time";
 import { acceptPayload, MAX_PAYLOAD_BYTES, MAX_PAYLOAD_MB, processBatch, readCapped } from "./ingest/process";
 import { importCoachchalk } from "./jobs/coachchalk";
-import { recomputeAll, recomputeTouched } from "./jobs/derived";
+import { rebuildIfOutdated, recomputeAll, recomputeTouched } from "./jobs/derived";
 import { esc, page } from "./web/html";
 import { icon } from "./web/icons";
 import { registerPages } from "./web/pages";
+import { registerReport } from "./web/report";
 import { registerConnect } from "./web/connect";
 import { registerBrandRoutes } from "./web/brand-routes";
 import { registerSharing, sharingCard } from "./web/sharing";
@@ -51,6 +52,7 @@ async function getAll<T>(db: D1Database, sql: string, ...params: unknown[]) {
 }
 
 registerPages(app);
+registerReport(app);
 registerConnect(app);
 registerSharing(app);
 app.get("/quality", (c) => c.redirect("/data", 301));
@@ -99,16 +101,16 @@ async function manualSourceId(db: D1Database) {
 }
 
 app.get("/import", async (c) => {
-  const imports = await getAll<{ received_at: string; status: string; records_upserted: number | null; bytes: number; error: string | null }>(c.env.DB,
-    "SELECT b.received_at, b.status, b.records_upserted, b.bytes, b.error FROM ingest_batches b JOIN sources s ON s.id = b.source_id WHERE s.kind = 'manual' ORDER BY b.received_at DESC LIMIT 10");
+  const imports = await getAll<{ received_at: string; status: string; records_upserted: number | null; bytes: number; error: string | null; grouping: string | null }>(c.env.DB,
+    "SELECT b.received_at, b.status, b.records_upserted, b.bytes, b.error, b.grouping FROM ingest_batches b JOIN sources s ON s.id = b.source_id WHERE s.kind = 'manual' ORDER BY b.received_at DESC LIMIT 10");
   return c.html(page("导入历史", `<form class="card" method="post" action="/import" enctype="multipart/form-data">
 <div class="card-head"><div><h2>${icon("upload", 18)} 导入 Apple Health 历史</h2><p>一次导入，之后由自动化每 1–2 小时补齐最近 7 天</p></div></div>
 <ol class="small" style="margin:0 0 14px;padding-left:18px;line-height:1.8"><li>Health Auto Export → 手动导出，格式 JSON，聚合选「小时」。</li><li>时间范围选过去 1–2 年。每个文件最多 ${MAX_PAYLOAD_MB} MB；超过就把时间范围缩短到 3 个月一段，分几次导出上传。</li><li>上传到这里。系统会补算所有历史日子的每日指标和基线。</li></ol>
 <input type="file" name="file" accept="application/json,.json" required>
 <div class="actions" style="margin-top:12px"><button class="btn primary">上传</button><span class="hint">同一文件重复上传会被识别；重叠的时间段按「指标+时间+设备」去重，不会产生重复数据。</span></div></form>
 <section class="card"><div class="card-head"><div><h2>导入记录</h2></div></div>${imports.length ? `<ul class="list">${imports.map((b) => `<li><span class="ico">${icon("file", 16)}</span>
-<div><strong>${esc(localStamp(b.received_at, c.env.LOCAL_TIME_ZONE))}</strong><span class="sub">${(b.bytes / 1024 / 1024).toFixed(1)} MB · ${b.error === "too_large" ? `超过 ${MAX_PAYLOAD_MB} MB，请按 3 个月一段重新导出上传` : `写入 ${b.records_upserted ?? "—"} 条`}</span></div>
-${b.status === "processed" ? '<span class="badge success">完成</span>' : b.status === "failed" ? '<span class="badge danger">失败</span>' : '<span class="badge info">处理中</span>'}</li>`).join("")}</ul>` : '<p class="empty">还没有导入过文件</p>'}</section>
+<div><strong>${esc(localStamp(b.received_at, c.env.LOCAL_TIME_ZONE))}</strong><span class="sub">${(b.bytes / 1024 / 1024).toFixed(1)} MB · ${b.error === "too_large" ? `超过 ${MAX_PAYLOAD_MB} MB，请按 3 个月一段重新导出上传` : `写入 ${b.records_upserted ?? "—"} 条${b.grouping === "coarse" ? "，但都是整周合计，没有用在分析里。请把聚合改成「小时」重新导出" : ""}`}</span></div>
+${b.grouping === "coarse" ? '<span class="badge warning">粒度不对</span>' : b.status === "processed" ? '<span class="badge success">完成</span>' : b.status === "failed" ? '<span class="badge danger">失败</span>' : '<span class="badge info">处理中</span>'}</li>`).join("")}</ul>` : '<p class="empty">还没有导入过文件</p>'}</section>
 <div class="notice">${icon("info", 18)}<div><strong>其他导入方式</strong><br><span class="small muted">健康报告 PDF、截图识别还没有实现，所以这里不提供上传入口。智能秤、血压计等设备只要写入 Apple Health，就会通过自动化同步过来。</span></div></div>`,
     { path: "/import", subtitle: "设置" }));
 });
@@ -205,6 +207,10 @@ async function hourly(env: Env, now: Date) {
   try {
     const coach = await importCoachchalk(env, now);
     await recomputeAll(env.DB, today, now.toISOString());
+    // Separate: when rebuilding old days fails, the last days above are still fresh and the next hour tries again.
+    try { await rebuildIfOutdated(env.DB, today, now.toISOString()); } catch (error) {
+      console.log(JSON.stringify({ event: "derived_rebuild_failed", reason: error instanceof Error ? error.name : "unknown_error" }));
+    }
     detail = JSON.stringify({ coachchalk: coach.status, imported: coach.imported, removed: coach.removed });
     await env.DB.prepare("INSERT OR REPLACE INTO job_runs (job, run_key, status, detail) VALUES ('hourly', ?, 'ok', ?)").bind(runKey, detail).run();
   } catch (error) {
