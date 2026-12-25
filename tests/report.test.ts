@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+import { buildStage, reportFrom, type ReportInput } from "../src/lib/report";
+import { addDays } from "../src/lib/time";
+import type { Point, Series } from "../src/lib/insights";
+import { recomputeAll, rebuildIfOutdated, DERIVED_VERSION } from "../src/jobs/derived";
+import app from "../src/index";
+import { memoryD1 } from "./helpers/d1";
+import { localDate } from "../src/lib/time";
+import type { Env } from "../src/env";
+
+const today = "2026-12-24";
+const run = (from: number, to: number, v: number | ((i: number) => number)): Point[] => {
+  const out: Point[] = []; for (let i = from; i >= to; i--) out.push({ date: addDays(today, -i), value: typeof v === "number" ? v : v(i) }); return out;
+};
+const input = (series: Series, extra: Partial<ReportInput> = {}): ReportInput => ({ today, series, workSince: null, workUntil: null, ...extra });
+const metric = (r: ReturnType<typeof buildStage>, k: string) => r.metrics.find((m) => m.metric === k)!;
+
+describe("staged report", () => {
+  it("no data: says so in every stage, never a zero", () => {
+    for (const s of ["short", "mid", "long"] as const) {
+      const r = buildStage(s, input({}));
+      expect(r.headline).toContain("还没有数据"); expect(r.findings).toEqual([]);
+      expect(r.metrics.every((m) => m.value === null && !m.ready && m.unlock)).toBe(true);
+    }
+  });
+  it("short term shows numbers from day one and a summary from day three", () => {
+    const one = metric(buildStage("short", input({ sleep_hours_device: run(0, 0, 6) })), "sleep");
+    expect([one.value, one.ready, one.unlock]).toEqual([6, false, "再有 2 天就能给出小结"]);
+    const three = buildStage("short", input({ sleep_hours_device: run(2, 0, 6) }));
+    expect(three.headline).toContain("平均每晚只睡 6 小时");
+    expect(metric(three, "sleep")).toMatchObject({ ready: true, preliminary: true, tone: "watch" });
+    expect(three.action?.title).toContain("早 30 分钟上床");
+  });
+  it("uses the personal baseline only once 14 earlier days exist", () => {
+    expect(metric(buildStage("short", input({ hrv_sdnn: run(19, 0, 60) })), "hrv_sdnn")).toMatchObject({ preliminary: true }); // 13 earlier days
+    const m = metric(buildStage("short", input({ hrv_sdnn: run(20, 0, (i) => (i > 6 ? 60 : 48)) })), "hrv_sdnn");
+    expect(m).toMatchObject({ preliminary: false, tone: "watch", delta: -12 }); expect(m.reading).toContain("平常（60）");
+  });
+  it("sleeping too little as usual is still flagged", () => {
+    expect(metric(buildStage("short", input({ sleep_hours_device: run(34, 0, 6) })), "sleep").tone).toBe("watch");
+  });
+  it("leaves today out of additive metrics", () => {
+    expect(metric(buildStage("short", input({ steps: [...run(7, 1, 10_000), ...run(0, 0, 200)] })), "steps").value).toBe(10_000);
+  });
+  it("teaching: days without lessons count as zero only where Coachchalk covers them", () => {
+    const s = { coaching_minutes: run(27, 1, (i) => (i % 7 === 0 ? 420 : 0)).filter((p) => p.value) };
+    const m = metric(buildStage("mid", input(s, { workSince: addDays(today, -14), workUntil: today })), "teaching");
+    expect(m.buckets.map((b) => b.value)).toEqual([null, null, 7, 7]);
+    expect(m.ready).toBe(true); expect(m.reading).toContain("基本稳定");
+    expect(metric(buildStage("mid", input(s)), "teaching").value).toBeNull();
+  });
+  it("mid term: two weeks with three days are enough, and more lessons with less sleep are joined", () => {
+    const sleep = [...run(26, 24, 7.6), ...run(3, 1, 6.4)];
+    const lessons = run(28, 1, (i) => (i > 14 ? 60 : 120));
+    const r = buildStage("mid", input({ sleep_hours_device: sleep, coaching_minutes: lessons }, { workSince: addDays(today, -28), workUntil: today }));
+    expect(r.findings[0]!.title).toBe("课多了，同时睡得少了"); expect(r.findings[0]!.detail).toContain("不一定是因果");
+    expect(r.findings.filter((f) => f.metric === "sleep")).toHaveLength(1);
+  });
+  it("long term: two months with eight days", () => {
+    const m = metric(buildStage("long", input({ resting_heart_rate: [...run(70, 60, 60), ...run(12, 0, 54)] })), "resting_heart_rate");
+    expect(m).toMatchObject({ ready: true, delta: -6, tone: "good" }); expect(m.buckets).toHaveLength(12);
+    expect(metric(buildStage("long", input({ resting_heart_rate: run(5, 0, 54) })), "resting_heart_rate").unlock).toContain("每月至少 8 天");
+  });
+  it("loads far enough back on the first of a month", () => {
+    expect(reportFrom("2026-12-01")).toBe("2025-12-01"); expect(reportFrom("2026-12-24")).toBe("2026-01-01");
+  });
+});
+
+describe("whole-week uploads (seen 2026-11-28 to 12-05)", () => {
+  const tz = "America/Vancouver"; const now = localDate(new Date(), tz); const day = addDays(now, -30);
+  const setup = () => {
+    const { raw, d1 } = memoryD1(); const stamp = new Date().toISOString();
+    raw.prepare("INSERT INTO sources (id, kind, name, token_sha256, created_at, last_seen_at) VALUES ('hae','health_auto_export','iPhone','x',?,?)").run(stamp, stamp);
+    const batch = raw.prepare("INSERT INTO ingest_batches (id, source_id, received_at, payload_sha256, bytes, r2_key, status) VALUES (?, 'hae', ?, ?, 1, ?, 'processed')");
+    batch.run("good", "2026-01-01T00:00:00Z", "a", "a"); batch.run("week", stamp, "b", "b");
+    const obs = raw.prepare(`INSERT INTO observations (id, metric, value, unit, start_utc, local_date, source_label, source_id, provenance, dedup_key, batch_id, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'hae', 'device_measured', ?, ?, ?)`);
+    const add = (m: string, v: number, src: string, b: string | null, d = day) => obs.run(crypto.randomUUID(), m, v, "u", `${d}T20:00:00Z`, d, src, `${m}|${src}|${d}`, b, stamp);
+    add("steps", 9000, "hourly", "good"); add("resting_heart_rate", 58, "hourly", "good"); add("body_mass", 70, "手动记录", null);
+    add("steps", 96287, "week", "week"); add("basal_energy", 12590, "week", "week"); add("resting_heart_rate", 40, "week", "week");
+    return { raw, d1 };
+  };
+  const value = (raw: ReturnType<typeof memoryD1>["raw"], m: string) => (raw.prepare("SELECT value FROM daily_metrics WHERE metric = ? AND local_date = ?").get(m, day) as { value: number } | undefined)?.value;
+
+  it("are left out of every daily value, and nothing is deleted", async () => {
+    const { raw, d1 } = setup(); await recomputeAll(d1, now, new Date().toISOString(), 60);
+    expect([value(raw, "steps"), value(raw, "basal_energy"), value(raw, "resting_heart_rate"), value(raw, "body_mass")]).toEqual([9000, undefined, 58, 70]);
+    expect((raw.prepare("SELECT COUNT(*) AS n FROM observations").get() as { n: number }).n).toBe(6);
+  });
+  it("history written by the old rules is rebuilt once", async () => {
+    const { raw, d1 } = setup();
+    raw.prepare("INSERT INTO daily_metrics VALUES (?, 'steps', 96287, 'count', 1, 'x')").run(day);
+    expect(await rebuildIfOutdated(d1, now, new Date().toISOString())).toBe(true); expect(value(raw, "steps")).toBe(9000);
+    expect(await rebuildIfOutdated(d1, now, new Date().toISOString())).toBe(false);
+    expect(raw.prepare("SELECT run_key FROM job_runs WHERE job = 'derived_rebuild'").get()).toEqual({ run_key: `v${DERIVED_VERSION}` });
+  });
+  it("the app says the grouping is wrong", async () => {
+    const { d1 } = setup(); await recomputeAll(d1, now, new Date().toISOString(), 60);
+    const env = { DB: d1, LOCAL_TIME_ZONE: tz, AUTH_MODE: "dev-insecure", RAW_ENCRYPTION_KEY: "0".repeat(64) } as unknown as Env;
+    const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+    for (const path of ["/", "/report", "/connect"]) expect(await (await app.fetch(new Request(`http://localhost${path}`), env, ctx)).text()).toContain("整周合计");
+  });
+});
+
+describe("load before the first record", () => {
+  it("is unknown, not a rest day", async () => {
+    const { raw, d1 } = memoryD1(); const now = "2026-12-24"; const stamp = "2026-12-24T20:00:00Z";
+    for (let i = 9; i >= 0; i--) {
+      const d = addDays(now, -i);
+      raw.prepare("INSERT INTO work_daily VALUES (?, 120, 0, 0, 0, 120, 2, 120, 1, ?)").run(d, stamp);
+      raw.prepare("INSERT INTO daily_checkins (local_date, coaching_intensity, updated_at) VALUES (?, 5, ?)").run(d, stamp);
+    }
+    await recomputeAll(d1, now, stamp);
+    expect(raw.prepare("SELECT acute_7, chronic_28 FROM daily_load WHERE local_date = ?").get(now)).toEqual({ acute_7: 600, chronic_28: null });
+  });
+});

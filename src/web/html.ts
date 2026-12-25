@@ -265,6 +265,7 @@ code{font-size:12px;word-break:break-all}
 /* Charts */
 .chart{width:100%;height:auto;overflow:visible}
 .chart text{font:11px var(--font-sans);fill:var(--color-text-muted)}
+.chart .gap{fill:none;stroke:var(--color-border-strong);stroke-dasharray:4 4}.chart .val{fill:var(--color-text);font-weight:600}
 .chart .grid-line{stroke:var(--color-border);stroke-width:1}
 .chart[tabindex]{touch-action:pan-y pinch-zoom;cursor:crosshair}.chart[tabindex]:focus-visible{outline:2px solid var(--color-brand-ink);outline-offset:4px;border-radius:4px}
 .chart .hit{stroke:var(--color-text);stroke-width:2.4}.chart .day-hit.hit{fill:var(--band-strong)}
@@ -275,6 +276,23 @@ code{font-size:12px;word-break:break-all}
 .range-tabs{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--color-border);border-radius:var(--radius-md);background:var(--color-surface-muted)}
 .range-tabs a{padding:4px 12px;border-radius:6px;color:var(--color-text-secondary);font-size:var(--text-sm);font-weight:600;text-decoration:none}
 .range-tabs a[aria-current=true]{background:var(--color-surface);color:var(--color-text);box-shadow:var(--shadow-xs)}
+
+/* Staged report */
+.stage-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.stage-tabs a{display:grid;gap:2px;min-height:44px;padding:10px 12px;border:1px solid var(--color-border);border-radius:var(--radius-lg);background:var(--color-surface);color:var(--color-text);text-decoration:none}
+.stage-tabs strong{font-weight:600}.stage-tabs small{color:var(--color-text-muted);font-size:var(--text-xs)}
+.stage-tabs a[aria-current=true]{border-color:var(--color-brand-ink);background:var(--color-brand-soft)}
+.stage-tabs a[aria-current=true] small{color:var(--color-text-secondary)}
+.board.solo{grid-template-columns:minmax(0,1fr)}
+.board .next{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;margin-top:14px;padding-top:14px;border-top:1px solid var(--color-text-secondary)}
+.board .next strong{display:block}.board .next span{opacity:.78;font-size:var(--text-sm)}
+.metric-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.metric-head h3{display:flex;align-items:center;gap:6px}.metric-head h3 .icon{color:var(--accent)}
+.metric-value{font:600 var(--text-2xl)/1.1 var(--font-display);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.metric-value small{margin-left:4px;color:var(--color-text-muted);font:500 var(--text-sm) var(--font-sans)}
+.metric-value.none{color:var(--color-text-muted);font-size:var(--text-lg)}
+.metric-card{display:grid;gap:10px;align-content:start}
+.metric-card .reading{font-size:var(--text-sm);color:var(--color-text-secondary)}
 
 /* Save feedback */
 .save-state{margin-left:6px;color:var(--color-success);font-weight:600}
@@ -318,6 +336,7 @@ code{font-size:12px;word-break:break-all}
   .mobile-nav a[aria-current=page]{color:var(--color-brand-ink)}
   .mobile-nav a[aria-current=page] .icon{padding:3px 12px;border-radius:999px;background:var(--color-brand-soft);box-sizing:content-box}
   .status-row{flex-direction:column;align-items:flex-start}
+  .board .next{grid-template-columns:1fr}
   .chart text{font-size:19px}.chart.wide text{font-size:32px}
   /* DESIGN.md rev 3: no decorative plates on phones; status is one compact row so today's focus and the
      check-in reach the first screen. */
@@ -541,10 +560,11 @@ const NAV: NavItem[] = [
   { href: "/", label: "今天", icon: "today" },
   { href: "/log", label: "记录", icon: "plus" },
   { href: "/trends", label: "趋势", icon: "chart" },
-  { href: "/insights", label: "洞察", icon: "sparkles" },
+  { href: "/report", label: "报告", icon: "sparkles" },
   { href: "/data", label: "数据", icon: "layers" },
 ];
 const NAV_MORE: NavItem[] = [
+  { href: "/insights", label: "洞察细节", icon: "info" },
   { href: "/profile", label: "档案与目标", icon: "user" },
   { href: "/import", label: "导入历史", icon: "upload" },
   { href: "/connect", label: "连接 Apple Health", icon: "phone" },

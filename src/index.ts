@@ -7,10 +7,11 @@ import { newToken, sha256Hex } from "./lib/crypto";
 import { localDate, localStamp } from "./lib/time";
 import { acceptPayload, MAX_PAYLOAD_BYTES, MAX_PAYLOAD_MB, processBatch, readCapped } from "./ingest/process";
 import { importCoachchalk } from "./jobs/coachchalk";
-import { recomputeAll, recomputeTouched } from "./jobs/derived";
+import { rebuildIfOutdated, recomputeAll, recomputeTouched } from "./jobs/derived";
 import { esc, page } from "./web/html";
 import { icon } from "./web/icons";
 import { registerPages } from "./web/pages";
+import { registerReport } from "./web/report";
 import { registerConnect } from "./web/connect";
 import { registerBrandRoutes } from "./web/brand-routes";
 import { registerSharing, sharingCard } from "./web/sharing";
@@ -51,6 +52,7 @@ async function getAll<T>(db: D1Database, sql: string, ...params: unknown[]) {
 }
 
 registerPages(app);
+registerReport(app);
 registerConnect(app);
 registerSharing(app);
 app.get("/quality", (c) => c.redirect("/data", 301));
@@ -204,7 +206,7 @@ async function hourly(env: Env, now: Date) {
   let detail = "";
   try {
     const coach = await importCoachchalk(env, now);
-    await recomputeAll(env.DB, today, now.toISOString());
+    if (!await rebuildIfOutdated(env.DB, today, now.toISOString())) await recomputeAll(env.DB, today, now.toISOString());
     detail = JSON.stringify({ coachchalk: coach.status, imported: coach.imported, removed: coach.removed });
     await env.DB.prepare("INSERT OR REPLACE INTO job_runs (job, run_key, status, detail) VALUES ('hourly', ?, 'ok', ?)").bind(runKey, detail).run();
   } catch (error) {

@@ -21,7 +21,7 @@ const post = (path: string, body: Record<string, string | string[]>) => {
 beforeAll(async () => { seed(raw, today); await recomputeAll(d1, today, new Date().toISOString(), 90); });
 
 describe("pages render with real data", () => {
-  for (const path of ["/", "/log", "/trends", "/trends?range=90", "/insights", "/data", "/profile", "/import", "/sources", "/privacy"]) {
+  for (const path of ["/", "/log", "/trends", "/trends?range=90", "/report", "/report?stage=mid", "/report?stage=long", "/insights", "/data", "/profile", "/import", "/sources", "/privacy"]) {
     it(path, async () => {
       const res = await get(path);
       expect(res.status).toBe(200);

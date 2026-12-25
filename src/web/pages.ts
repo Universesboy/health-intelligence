@@ -23,6 +23,8 @@ export const BODY_AREAS = ["肩", "肘", "腕", "颈", "下背", "髋", "大腿"
 
 const SERIES_METRICS = ["sleep_hours_device", "sleep_hours_self", "steps", "body_mass", "resting_heart_rate", "hrv_sdnn", "readiness",
   "energy", "fatigue", "sleep_quality", "coaching_minutes", "water", "waist_circumference", "active_energy", "dietary_energy", "protein", "meals_logged"];
+/** Watch metrics drawn on /trends besides resting heart rate. */
+const WATCH_METRICS = ["exercise_minutes", "heart_rate", "spo2_pct", "respiratory_rate", "vo2_max"];
 
 const AREA: Record<string, { icon: IconName; color: string; soft: string }> = {
   sleep: { icon: "moon", color: "var(--series-sleep)", soft: "var(--series-sleep-soft)" },
@@ -213,7 +215,7 @@ export function registerPages(app: Hono<AppEnv>) {
       coaching: tile("教学时长", "whistle", "var(--series-load)", "coaching_minutes", "分钟", 0, "/trends#load"),
       weight: tile("体重", "scale", "var(--series-body)", "body_mass", "kg", 1, "/trends#body"),
     };
-    if ((series.resting_heart_rate?.length ?? 0) > 0) tiles.rhr = tile("静息心率", "heart", "var(--series-body)", "resting_heart_rate", "bpm", 0, "/trends#recovery");
+    if ((series.resting_heart_rate?.length ?? 0) > 0) tiles.rhr = tile("静息心率", "heart", "var(--series-body)", "resting_heart_rate", "bpm", 0, "/trends#heart");
 
     const pain = parseJsonArray(checkin?.pain_areas) as { area: string; severity: number }[];
     const usual = profile?.usual_bed_local && profile?.usual_wake_local;
@@ -272,6 +274,7 @@ ${sayBox()}
 </div>
 
 <div class="section-title"><h2>身体变化</h2><p>点开看趋势 · 与你自己的 28 天基线比较</p></div>
+<a class="btn secondary" href="/report">看短期、中期、长期报告 ${icon("arrowRight", 14)}</a>
 <div class="tiles">${[...order[goal], ...(tiles.rhr ? ["rhr"] : [])].map((k) => tiles[k]).join("")}</div>
 `, { path: "/", subtitle: "Coach Health" }));
   });
@@ -502,9 +505,10 @@ ${leftovers.length ? `<div class="notice info" style="margin-top:12px">${icon("i
     const db = c.env.DB; const today = localDate(new Date(), c.env.LOCAL_TIME_ZONE);
     const range = [30, 90, 365].includes(Number(c.req.query("range"))) ? Number(c.req.query("range")) : 30;
     const from = addDays(today, -(range - 1));
-    const [series, load, baselines, profile] = await Promise.all([
-      getSeries(db, from, SERIES_METRICS), getLoad(db, from),
+    const [series, load, baselines, watchLast, profile] = await Promise.all([
+      getSeries(db, from, [...SERIES_METRICS, ...WATCH_METRICS]), getLoad(db, from),
       all<{ metric: string; median: number | null; mad: number | null; n: number }>(db, "SELECT metric, median, mad, n FROM baselines WHERE as_of_date = ? AND window_days = 28", today),
+      one<{ d: string | null }>(db, "SELECT MAX(local_date) AS d FROM daily_metrics WHERE metric IN ('resting_heart_rate','hrv_sdnn','sleep_hours_device','exercise_minutes')"),
       getProfile(db),
     ]);
     const band = (m: string) => {
@@ -524,6 +528,21 @@ ${leftovers.length ? `<div class="notice info" style="margin-top:12px">${icon("i
     const card = (id: string, title: string, sub: string, body: string, meta: string) =>
       `<section class="card" id="${id}"><div class="card-head"><div><h2>${title}</h2><p>${sub}</p></div></div>${body}<div class="chart-meta">${meta}</div></section>`;
     const tabs = `<div class="range-tabs" role="tablist">${[30, 90, 365].map((r) => `<a href="/trends?range=${r}" aria-current="${r === range}">${r === 365 ? "1 年" : `${r} 天`}</a>`).join("")}</div>`;
+    // Everything the watch sends gets a chart; only metrics with data in this range are drawn.
+    const watch: [string, IconName, string, string, string, number, string][] = [
+      ["resting_heart_rate", "heart", "静息心率", "越低通常说明恢复越好，看你自己的变化", "bpm", 0, "var(--series-body)"],
+      ["hrv_sdnn", "heart", "HRV", "没有通用标准，只和你自己比", "ms", 0, "var(--series-recovery)"],
+      ["exercise_minutes", "dumbbell", "锻炼时间", "包含上课时手表算作锻炼的时间", "分钟", 0, "var(--series-activity)"],
+      ["active_energy", "dumbbell", "活动能量", "手表估算值", "kcal", 0, "var(--series-load)"],
+      ["heart_rate", "heart", "全天平均心率", "包含上课和运动时", "bpm", 0, "var(--series-body)"],
+      ["spo2_pct", "heart", "血氧", "手表估算值", "%", 1, "var(--series-recovery)"],
+      ["respiratory_rate", "moon", "呼吸频率", "多在睡眠时测量", "次/分钟", 1, "var(--series-sleep)"],
+      ["vo2_max", "footprints", "最大摄氧量", "手表估算值", "mL/kg/min", 1, "var(--series-activity)"],
+    ];
+    const watchCards = watch.filter(([m]) => series[m]?.length).map(([m, ic, title, sub, unit, digits, color]) => {
+      const spec = { points: series[m]!, from, to: today, color, label: title, unit, digits, band: band(m) };
+      return card(m, `${icon(ic, 18)} ${title}`, sub, m === "exercise_minutes" || m === "active_energy" ? barChart(spec) : trendChart(spec), stat(m, digits, unit));
+    }).join("");
     const loadHas = load.some((l) => l.coachingMinutes > 0 || l.trainingMinutes > 0);
     return c.html(page("趋势", `
 <div class="grid two">
@@ -533,7 +552,7 @@ ${card("sleep", `${icon("moon", 18)} 睡眠`, deviceSleep ? "设备测量；自�
 ${card("body", `${icon("scale", 18)} 体重`, "圆点为每次称重，线为 7 天平均（平滑掉每天的水分波动）",
   (series.body_mass?.length ? trendChart({ points: series.body_mass!, from, to: today, color: "var(--series-body)", label: "体重", unit: "kg", digits: 1, target: profile?.target_weight_kg ?? null }) : empty("还没有体重数据。在「记录」里输入，或用支持 Apple Health 的智能秤自动同步。")),
   stat("body_mass", 1, "kg"))}
-${card("activity", `${icon("footprints", 18)} 步数`, "iPhone 自动记录（经 Health Auto Export）",
+${card("activity", `${icon("footprints", 18)} 步数`, "手机或手表自动记录",
   (series.steps?.length ? barChart({ points: series.steps!, from, to: today, color: "var(--series-activity)", label: "每日步数", unit: "步", band: band("steps") }) : empty("还没有步数。确认 Health Auto Export 自动化已配置。")),
   stat("steps", 0, "步"))}
 ${card("recovery", `${icon("battery", 18)} 主观恢复`, "1 很差 – 5 满血；线为 7 天平均",
@@ -543,8 +562,8 @@ ${card("recovery", `${icon("battery", 18)} 主观恢复`, "1 很差 – 5 满血
 ${card("load", `${icon("whistle", 18)} 教学 + 训练负荷`, "柱 = 每日负荷（橙：教学时长×强度；青：训练时长×RPE），线 = 7 天平均。小圆点 = 当天有课但缺少强度",
   loadHas ? loadChart(load, from, today) : empty("还没有教学或训练数据。教学时长来自 Coachchalk 工时共享。"),
   `<span><i style="background:var(--series-load)"></i>教学</span><span><i style="background:var(--series-recovery)"></i>训练</span><span><i style="background:var(--color-brand-ink)"></i>7 天平均</span>`)}
-${(series.resting_heart_rate?.length || series.hrv_sdnn?.length) ? card("heart", `${icon("heart", 18)} 静息心率`, "来自 Apple Watch",
-  trendChart({ points: series.resting_heart_rate ?? [], from, to: today, color: "var(--series-body)", label: "静息心率", unit: "bpm", digits: 0, band: band("resting_heart_rate") }), stat("resting_heart_rate", 0, "bpm"))
+${watchCards ? `<div class="section-title" id="heart"><h2>手表数据</h2><p>来自 Apple Watch</p></div><div class="grid two">${watchCards}</div>`
+  : watchLast?.d ? `<div class="notice">${icon("watch", 18)}<div><strong>这段时间没有手表数据，最近一次是 ${esc(watchLast.d)}</strong><br><span class="muted small">同步恢复后会自动出现在这里。<a href="/connect">看怎么恢复</a></span></div></div>`
   : `<div class="notice">${icon("watch", 18)}<div><strong>心率、HRV 与夜间心率需要可穿戴设备</strong><br><span class="muted small">iPhone 本身测不到。系统不会估算这些数值；佩戴 Apple Watch 后会自动出现在这里。</span></div></div>`}
 `, { path: "/trends", subtitle: `最近 ${range === 365 ? "1 年" : `${range} 天`}`, actions: tabs }));
   });
@@ -583,6 +602,7 @@ ${history.length ? history.map((h) => { const p = parseSnapshot(h.payload); if (
       all<{ run_key: string; status: string; detail: string | null; ran_at: string }>(db, "SELECT run_key, status, detail, ran_at FROM job_runs WHERE job = 'hourly' ORDER BY ran_at DESC LIMIT 1"),
       all<{ metric: string; d30: number; last: string }>(db, "SELECT metric, SUM(local_date >= ?) AS d30, MAX(local_date) AS last FROM daily_metrics WHERE local_date >= ? GROUP BY metric ORDER BY metric", addDays(today, -29), addDays(today, -89)),
     ]);
+    const watchSeen = await one<{ d: string | null }>(db, "SELECT MAX(local_date) AS d FROM daily_metrics WHERE metric IN ('resting_heart_rate','hrv_sdnn','sleep_hours_device','exercise_minutes')");
     const list28 = analyses(coverage, goal); const score = readinessScore(list28); const skip = notNeeded(list28);
     const hae = sources.filter((s) => s.kind === "health_auto_export" && !s.revoked_at);
     const haeLast = hae.map((s) => s.last_seen_at).filter(Boolean).sort().at(-1) ?? null;
@@ -596,7 +616,8 @@ ${history.length ? history.map((h) => { const p = parseSnapshot(h.payload); if (
         detail: coach === "ok" ? `每小时自动同步教学时长（最近一次 ${esc(localStamp(job!.ran_at, c.env.LOCAL_TIME_ZONE))}）。` : coach === "not_granted" ? "需要在 Coachchalk「工时」页打开「共享给 Coach Health」。" : "尚未运行或未配置。" },
       { name: "手动 + 一句话记录", ic: "sparkles", status: "available", detail: "体重、饮水、腰围、睡眠、恢复感受、饮食。都会先给你确认。" },
       { name: "历史文件导入", ic: "file", status: "available", detail: "Health Auto Export 手动导出的 JSON。重复上传同一文件会被识别，不会重复导入。" },
-      { name: "Apple Watch：睡眠阶段、心率、HRV、血氧", ic: "watch", status: coverage.hrvDays || coverage.deviceSleepNights ? "live" : "device", detail: "需要佩戴设备。接收与解析已经就绪，戴上后在 Health Auto Export 勾选对应指标即可。" },
+      { name: "Apple Watch：睡眠阶段、心率、HRV、血氧", ic: "watch", status: !watchSeen?.d ? "device" : watchSeen.d >= addDays(today, -3) ? "live" : "stale",
+        detail: watchSeen?.d ? `最近一次手表数据是 ${esc(watchSeen.d)}。${watchSeen.d >= addDays(today, -3) ? "睡眠、心率、HRV 自动更新。" : '同步恢复后会自动补齐最近 7 天，<a href="/connect">看怎么恢复</a>。'}` : "需要佩戴设备。接收与解析已经就绪，戴上后在 Health Auto Export 勾选对应指标即可。" },
       { name: "智能秤 / 血压计（经 Apple Health）", ic: "scale", status: "device", detail: "任何能写入 Apple Health 的设备都会自动同步，不需要单独对接。" },
       { name: "饮食拍照识别、健康报告/截图识别", ic: "camera", status: "planned", detail: "尚未实现。需要先确定识别服务与数据保留方式，实现前不会显示上传入口。" },
       { name: "Health Connect（Android）", ic: "phone", status: "na", detail: "只在 Android 手机上可用，并且需要原生 App，你使用 iPhone，暂不适用。" },

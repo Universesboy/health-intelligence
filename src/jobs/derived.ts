@@ -9,6 +9,21 @@ export const CUMULATIVE = new Set(["steps", "walking_running_distance", "flights
 /** Subjective scores copied from the check-in so trends and correlations read one table. */
 const CHECKIN_SCORES = ["readiness", "energy", "fatigue", "sleep_quality"] as const;
 
+/**
+ * Uploads whose rows are totals of a whole week or longer, stored as if they were one day. Health Auto
+ * Export does this when its time grouping is not hours or days (seen 2026-11-28 to 12-05: "96,287 steps
+ * in a day"). One record beyond what a single day can hold gives the upload away; all its measurements are
+ * then left out of the derived layer, averages included, because they carry the same wrong date. Sleep is
+ * per night and stays. Nothing is deleted. Energy is in kcal; every upload with a watch or iPhone has it.
+ */
+export const COARSE_BATCHES_SQL = `SELECT batch_id FROM observations WHERE batch_id IS NOT NULL AND (
+  (metric = 'basal_energy' AND value > 6000) OR (metric = 'exercise_minutes' AND value > 1440)
+  OR (metric = 'active_energy' AND value > 12000) OR (metric = 'steps' AND value > 120000))`;
+const USABLE = `(batch_id IS NULL OR batch_id NOT IN (${COARSE_BATCHES_SQL}))`;
+
+/** Bump when the rules above change what old days should show: the hourly job then rebuilds all history once. */
+export const DERIVED_VERSION = 2; // 2: whole-week uploads ignored; no load before the first recorded work or workout
+
 /** Longest history recomputed after an import (about three years). */
 export const MAX_RECOMPUTE_DAYS = 1100;
 
@@ -49,7 +64,7 @@ export async function recomputeDailyMetrics(db: D1Database, today: string, now: 
            ROW_NUMBER() OVER (PARTITION BY local_date, metric ORDER BY SUM(n) DESC, unit) AS pick
          FROM (
            SELECT local_date, metric, unit, COALESCE(source_label, '') AS src, SUM(value) AS total, COUNT(*) AS n
-           FROM observations WHERE local_date >= ? AND metric IN (${marks})
+           FROM observations WHERE local_date >= ? AND metric IN (${marks}) AND ${USABLE}
            GROUP BY local_date, metric, unit, src
          ) GROUP BY local_date, metric, unit
        ) WHERE pick = 1`,
@@ -59,7 +74,7 @@ export async function recomputeDailyMetrics(db: D1Database, today: string, now: 
        SELECT local_date, metric, v, unit, n, ? FROM (
          SELECT local_date, metric, unit, AVG(value) AS v, COUNT(*) AS n,
            ROW_NUMBER() OVER (PARTITION BY local_date, metric ORDER BY COUNT(*) DESC, unit) AS pick
-         FROM observations WHERE local_date >= ? AND metric NOT IN (${marks})
+         FROM observations WHERE local_date >= ? AND metric NOT IN (${marks}) AND ${USABLE}
          GROUP BY local_date, metric, unit
        ) WHERE pick = 1`,
     ).bind(now, from, ...cumulative),
@@ -129,14 +144,19 @@ export async function recomputeBaselines(db: D1Database, today: string, now: str
 
 export async function recomputeLoad(db: D1Database, today: string, now: string, days = RECOMPUTE_DAYS) {
   const from = addDays(today, -(days + 28));
-  const [coaching, workouts, checkins] = await Promise.all([
+  const [coaching, workouts, checkins, start] = await Promise.all([
     db.prepare("SELECT local_date, teaching_min AS minutes FROM work_daily WHERE local_date >= ?")
       .bind(from).all<{ local_date: string; minutes: number }>(),
     db.prepare("SELECT local_date, duration_s, rpe FROM workouts WHERE local_date >= ?")
       .bind(from).all<{ local_date: string; duration_s: number; rpe: number | null }>(),
     db.prepare("SELECT local_date, coaching_intensity FROM daily_checkins WHERE local_date >= ?")
       .bind(from).all<{ local_date: string; coaching_intensity: number | null }>(),
+    // Days before anything was ever recorded are unknown, not rest days: counting them as 0 load made the
+    // first weeks look like a sharp rise.
+    db.prepare("SELECT MIN(d) AS d FROM (SELECT MIN(local_date) AS d FROM work_daily UNION ALL SELECT MIN(local_date) FROM workouts)")
+      .first<{ d: string | null }>(),
   ]);
+  const first = start?.d ?? null;
   const minutesByDay = new Map((coaching.results ?? []).map((r) => [r.local_date, r.minutes]));
   const intensityByDay = new Map((checkins.results ?? []).map((r) => [r.local_date, r.coaching_intensity]));
   const sessionsByDay = new Map<string, { minutes: number; rpe: number | null }[]>();
@@ -154,7 +174,7 @@ export async function recomputeLoad(db: D1Database, today: string, now: string, 
     const sessions = sessionsByDay.get(d) ?? [];
     const tLoad = trainingLoad(sessions);
     const tMin = sessions.reduce((a, s) => a + s.minutes, 0);
-    totals.set(d, cLoad === null || tLoad === null ? null : cLoad + tLoad);
+    totals.set(d, first === null || d < first || cLoad === null || tLoad === null ? null : cLoad + tLoad);
     rows.push({ day: d, cMin, cLoad, tMin, tLoad });
   }
 
@@ -201,4 +221,14 @@ export const MAX_BACKDATE_DAYS = 31;
 export function daysBack(today: string, earliest: string | null): number {
   if (!earliest || earliest >= today) return RECOMPUTE_DAYS;
   return Math.ceil((Date.parse(`${today}T12:00:00Z`) - Date.parse(`${earliest}T12:00:00Z`)) / 86_400_000) + 1;
+}
+
+/** Rebuild all history once after DERIVED_VERSION changes; otherwise the hourly job only covers the last days. */
+export async function rebuildIfOutdated(db: D1Database, today: string, now: string): Promise<boolean> {
+  const key = `v${DERIVED_VERSION}`;
+  if (await db.prepare("SELECT 1 AS x FROM job_runs WHERE job = 'derived_rebuild' AND run_key = ? AND status = 'ok'").bind(key).first()) return false;
+  const oldest = await db.prepare("SELECT MIN(local_date) AS d FROM daily_metrics").first<{ d: string | null }>();
+  await recomputeTouched(db, today, [oldest?.d], now, 3660);
+  await db.prepare("INSERT OR REPLACE INTO job_runs (job, run_key, status) VALUES ('derived_rebuild', ?, 'ok')").bind(key).run();
+  return true;
 }

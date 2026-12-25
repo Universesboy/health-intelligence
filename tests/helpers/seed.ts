@@ -41,3 +41,21 @@ export function seed(raw: DatabaseSync, today: string, days = 75) {
   raw.prepare("INSERT INTO ingest_batches (id, source_id, received_at, payload_sha256, bytes, r2_key, status, records_upserted, records_skipped) VALUES ('b1', 'hae', ?, 'x', 18000, 'k', 'processed', 212, 4)").run(now);
   raw.prepare("INSERT INTO job_runs (job, run_key, status, detail) VALUES ('hourly', ?, 'ok', ?)").run(now.slice(0, 13), JSON.stringify({ coachchalk: "ok", imported: 30, removed: 0 }));
 }
+
+/** Apple Watch data from `from` to `to` days ago: sleep with stages, resting heart rate, HRV, exercise, energy. */
+export function seedWatch(raw: DatabaseSync, today: string, from: number, to: number) {
+  let r = 7; const rand = () => { r = (r * 1103515245 + 12345) % 2147483648; return r / 2147483648; };
+  const now = new Date().toISOString();
+  const obs = raw.prepare(`INSERT INTO observations (id, metric, value, unit, start_utc, local_date, source_label, source_id, provenance, dedup_key, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'Apple Watch', 'hae', 'device_measured', ?, ?)`);
+  const sleep = raw.prepare(`INSERT INTO sleep_sessions (id, local_date, sleep_start_utc, sleep_end_utc, total_sleep_h, in_bed_h, core_h, deep_h, rem_h, awake_h, source_label, source_id, provenance, dedup_key, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Apple Watch', 'hae', 'device_measured', ?, ?)`);
+  for (let i = from; i >= to; i--) {
+    const d = addDays(today, -i); const h = 6.9 + (rand() - 0.5) * 1.6 - (i < 14 ? 0.5 : 0);
+    const add = (m: string, v: number, unit: string) => obs.run(crypto.randomUUID(), m, v, unit, `${d}T19:00:00Z`, d, `${m}|w|${d}`, now);
+    add("resting_heart_rate", Math.round(58 - (from - i) * 0.01 + rand() * 4), "bpm"); add("hrv_sdnn", 62 + rand() * 18 - (i < 14 ? 9 : 0), "ms");
+    add("exercise_minutes", Math.round(60 + rand() * 120), "min"); add("active_energy", Math.round(700 + rand() * 700), "kcal");
+    add("spo2_pct", 95 + rand() * 3, "%"); add("respiratory_rate", 13 + rand() * 2, "count/min"); add("heart_rate", 74 + rand() * 12, "bpm");
+    sleep.run(crypto.randomUUID(), d, `${d}T07:00:00Z`, `${d}T14:00:00Z`, h, h + 0.5, h * 0.55, h * 0.18, h * 0.27, 0.4, `sleep|${d}`, now);
+  }
+}

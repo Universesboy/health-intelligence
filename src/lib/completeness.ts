@@ -130,8 +130,9 @@ export function analyses(c: Coverage, goal: Goal): Analysis[] {
       key: "physiology", title: "心率与 HRV",
       status: level(Math.max(c.hrvDays, c.restingHrDays), 14),
       summary: Math.max(c.hrvDays, c.restingHrDays) >= 14 ? "静息心率/HRV 已有足够天数建立基线。"
-        : "静息心率和 HRV 需要 Apple Watch 等可穿戴设备，iPhone 本身测不到。没有设备时系统不会估算。",
-      next: Math.max(c.hrvDays, c.restingHrDays) >= 14 ? null : "可选：佩戴 Apple Watch 后在 Health Auto Export 勾选心率、HRV。",
+        : Math.max(c.hrvDays, c.restingHrDays) > 0 ? `近 ${c.days} 天有 ${Math.max(c.hrvDays, c.restingHrDays)} 天手表数据，满 14 天后和你自己的平常水平比较。`
+          : "静息心率和 HRV 需要 Apple Watch 等可穿戴设备，iPhone 本身测不到。没有设备时系统不会估算。",
+      next: Math.max(c.hrvDays, c.restingHrDays) >= 14 ? null : Math.max(c.hrvDays, c.restingHrDays) > 0 ? "保持佩戴和同步即可；补传手表里的历史会更快。" : "可选：佩戴 Apple Watch 后在 Health Auto Export 勾选心率、HRV。",
       acquisition: "auto_with_device",
     },
   ];
