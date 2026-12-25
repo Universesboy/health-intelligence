@@ -56,6 +56,7 @@ export const observations = sqliteTable("observations", {
   batchId: text("batch_id"),
   updatedAt: text("updated_at").notNull(),
 }, (t) => [
+  index("idx_obs_batch").on(t.batchId),
   uniqueIndex("idx_obs_dedup").on(t.dedupKey),
   index("idx_obs_metric_date").on(t.metric, t.localDate),
 ]);

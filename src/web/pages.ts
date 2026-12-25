@@ -5,7 +5,7 @@ import type { AppEnv } from "../lib/auth";
 import { addDays, isIsoDate, localClock, localDate, localParts, localStamp } from "../lib/time";
 import { sha256Hex } from "../lib/crypto";
 import { BASELINE_MIN_DAYS } from "../lib/stats";
-import { MAX_BACKDATE_DAYS, recomputeTouched } from "../jobs/derived";
+import { CUMULATIVE, MAX_BACKDATE_DAYS, recomputeTouched } from "../jobs/derived";
 import { analyses, GOAL_LABELS, isGoal, nextSteps, notNeeded, readinessScore, type Analysis, type Goal } from "../lib/completeness";
 import { baselineTone, buildReport, CONFIDENCE_LABEL, ENGINE_VERSION, TONES, type Finding, type Report } from "../lib/insights";
 import { parseHealthSentence, PROPOSAL_LABELS, type Proposal } from "../lib/nl-parse";
@@ -193,14 +193,17 @@ export function registerPages(app: Hono<AppEnv>) {
       const p = lastPoint(series[metric]); const b = base(metric);
       const fresh = p && p.date >= addDays(today, -1);
       let delta = "";
-      if (p && b && b.n >= BASELINE_MIN_DAYS && b.median !== null) {
+      // Steps and the like are still adding up today: 300 at breakfast is not "below usual".
+      const running = p?.date === today && CUMULATIVE.has(metric);
+      if (running && b && b.n >= BASELINE_MIN_DAYS && b.median !== null) delta = `<span class="delta neutral">平常全天 ${num(b.median, digits)}</span>`;
+      else if (p && b && b.n >= BASELINE_MIN_DAYS && b.median !== null) {
         const d = p.value - b.median; const sig = Math.abs(d) > Math.max((b.mad ?? 0) * 1.4826, b.median * 0.03);
         const tone = sig ? baselineTone(metric, d, profile?.target_weight_kg != null ? profile.target_weight_kg - b.median : null) : "neutral";
         delta = `<span class="delta ${tone}">${sig ? (d > 0 ? "↑" : "↓") : "≈"} 平常 ${num(b.median, digits)}</span>`;
       } else if (b) delta = `<span class="delta neutral">基线 ${b.n}/${BASELINE_MIN_DAYS} 天</span>`;
       return `<a class="tile${p ? "" : " missing"}" href="${href}" style="--accent:${color}"><span class="label">${icon(ic, 15)}${label}</span>
 <span class="value">${p ? `${num(p.value, digits)}<small>${unit}</small>` : "未记录"}</span>
-<span class="meta">${p ? `${fresh ? (p.date === today ? "今天" : "昨天") : p.date}` : "看看怎么获取 →"} ${delta}</span>${sparkline(series[metric] ?? [], from30, today, color)}</a>`;
+<span class="meta">${p ? `${fresh ? (running ? "今天到目前" : p.date === today ? "今天" : "昨天") : p.date}` : "看看怎么获取 →"} ${delta}</span>${sparkline(series[metric] ?? [], from30, today, color)}</a>`;
     };
     const order: Record<Goal, string[]> = {
       sleep: ["sleep", "readiness", "steps", "coaching", "weight"], weight: ["weight", "steps", "sleep", "readiness", "coaching"],

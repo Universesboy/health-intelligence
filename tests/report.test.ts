@@ -84,11 +84,16 @@ describe("staged report", () => {
     expect(long).toMatchObject({ ready: true, value: 6 });
     expect(metric(buildStage("short", input({ sleep_hours_device: run(60, 21, 7), sleep_hours_self: run(1, 0, 6) })), "sleep")).toMatchObject({ n: 2, value: 6 });
   });
+  it("without enough nights of either kind, the one being recorded now is shown", () => {
+    const long = metric(buildStage("long", input({ sleep_hours_device: run(260, 200, 7.5), sleep_hours_self: run(11, 0, 6) })), "sleep");
+    expect(long).toMatchObject({ n: 12, value: 6 }); expect(long.reading).not.toContain("数据只到");
+    expect(metric(buildStage("mid", input({ sleep_hours_self: run(26, 20, 8), sleep_hours_device: run(4, 0, 6.5) })), "sleep")).toMatchObject({ n: 5, value: 6.5 });
+  });
   it("after a gap only the last months count as now, and a fresh restart is not called stopped", () => {
     const back = buildStage("long", input({ sleep_hours_device: [...run(350, 300, 8), ...run(295, 270, 5), ...run(15, 0, 7.5)] }));
     expect(back.action).toBeNull(); expect(metric(back, "sleep").level).toBe(7.5);
     const fresh = metric(buildStage("long", input({ resting_heart_rate: [...run(200, 70, 60), ...run(4, 0, 58)] })), "resting_heart_rate");
-    expect(fresh).toMatchObject({ ready: false, reading: "中间断过一段，最近只有 5 天", unlock: "再有 3 天就能继续看变化" });
+    expect(fresh).toMatchObject({ ready: false, reading: "最近记录偏少，只有 5 天", unlock: "这个月再有 3 天就能继续看变化" });
   });
   it("title, badge and detail agree", () => {
     const noisy = [48, 52, 60, 68, 72];
@@ -184,10 +189,21 @@ describe("whole-week uploads (seen 2026-11-28 to 12-05)", () => {
     expect(raw.prepare("SELECT run_key FROM job_runs WHERE job = 'derived_rebuild'").get()).toEqual({ run_key: `v${DERIVED_VERSION}` });
   });
   it("the app says the grouping is wrong", async () => {
-    const { d1 } = setup(); await recomputeAll(d1, now, new Date().toISOString(), 60);
+    const { raw, d1 } = setup(); await recomputeAll(d1, now, new Date().toISOString(), 60);
     const env = { DB: d1, LOCAL_TIME_ZONE: tz, AUTH_MODE: "dev-insecure", RAW_ENCRYPTION_KEY: "0".repeat(64) } as unknown as Env;
     const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
     for (const path of ["/", "/report", "/connect"]) expect(await (await app.fetch(new Request(`http://localhost${path}`), env, ctx)).text()).toContain("整周合计");
+    // A second automation that is fine must not hide that the first one is not.
+    raw.prepare("INSERT INTO ingest_batches (id, source_id, received_at, payload_sha256, bytes, r2_key, status, grouping) VALUES ('fine', 'hae', ?, 'c', 1, 'c', 'processed', 'hours')").run(new Date(Date.now() + 1000).toISOString());
+    expect(await (await app.fetch(new Request("http://localhost/connect"), env, ctx)).text()).toContain("整周合计");
+  });
+  it("today's steps so far are not called below usual", async () => {
+    const { raw, d1 } = memoryD1();
+    raw.prepare("INSERT INTO daily_metrics VALUES (?, 'steps', 300, 'count', 1, 'x')").run(now);
+    raw.prepare("INSERT INTO baselines (metric, as_of_date, window_days, median, mad, n, computed_at) VALUES ('steps', ?, 28, 9000, 500, 20, 'x')").run(now);
+    const env = { DB: d1, LOCAL_TIME_ZONE: tz, AUTH_MODE: "dev-insecure", RAW_ENCRYPTION_KEY: "0".repeat(64) } as unknown as Env;
+    const html = await (await app.fetch(new Request("http://localhost/"), env, { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext)).text();
+    expect(html).toContain("今天到目前"); expect(html).toContain("平常全天 9,000"); expect(html).not.toContain("↓ 平常 9,000");
   });
 });
 

@@ -93,7 +93,7 @@ Zero Trust → Access → Applications：
 1. 安装 Health Auto Export（自动同步需要 Premium，有 7 天试用），允许它读取健康数据。
 2. 点「生成一键配置链接」，再点「在 Health Auto Export 中创建自动同步」。App 会用官方 deep link（`com.HealthExport://automation?...`）新建一个填好的 REST API 自动化：地址、令牌、JSON v2、按小时汇总、汇总睡眠、Previous 7 Days、每小时同步、全部指标。点保存即可。Previous 7 Days 不包含今天，所以再点「再创建今天的同步」（Period：Today）。训练记录是第三个可选链接。
 3. 在自动化里手动运行一次，网页会实时显示收到的第一批数据和各指标条数。
-4. 历史数据：在同一个自动化里 Export Existing Data → Manual Upload，按半年一段上传。
+4. 历史数据：在同一个自动化里 选 Manual Upload，设 Start 和 End，点 Begin Export，按半年一段上传。
 5. 保持运行：打开后台 App 刷新、避免低电量模式、加小组件。超过 2 天没收到数据，“今天”页会提醒。
 
 生成新链接时，之前生成但从未收到数据的令牌会自动停用。链接含有令牌，不要分享截图。手动填写的值也在向导页的折叠区里。

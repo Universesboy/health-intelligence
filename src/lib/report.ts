@@ -110,18 +110,20 @@ const earlierOf = (a: string, b: string) => (a < b ? a : b);
 /**
  * One kind of sleep per report. People write down more hours than a watch measures, so comparing watch nights
  * with written ones would show a drop that never happened. The kind with enough data wins, the watch first;
- * otherwise the one with more nights in the period, or simply the more recent one.
+ * otherwise the kind that is being recorded now, then the one with more nights in the period, then the newer one.
  */
-function sleepKind(s: Series, from: string, enough: (p: Point[]) => boolean): Point[] {
+function sleepKind(s: Series, from: string, nowFrom: string, enough: (p: Point[]) => boolean): Point[] {
   const device = s.sleep_hours_device ?? []; const self = s.sleep_hours_self ?? [];
   if (enough(device)) return device;
   if (enough(self)) return self;
-  const more = self.filter((p) => p.date >= from).length - device.filter((p) => p.date >= from).length;
+  const nights = (p: Point[], since: string) => p.filter((x) => x.date >= since).length;
+  if (Boolean(nights(device, nowFrom)) !== Boolean(nights(self, nowFrom))) return nights(device, nowFrom) ? device : self;
+  const more = nights(self, from) - nights(device, from);
   return more > 0 || (more === 0 && (self.at(-1)?.date ?? "") > (device.at(-1)?.date ?? "")) ? self : device;
 }
 
-function pointsFor(metric: ReportMetric, s: Series, from: string, enough: (p: Point[]) => boolean): Point[] {
-  if (metric === "sleep") return sleepKind(s, from, enough);
+function pointsFor(metric: ReportMetric, s: Series, from: string, nowFrom: string, enough: (p: Point[]) => boolean): Point[] {
+  if (metric === "sleep") return sleepKind(s, from, nowFrom, enough);
   if (metric === "teaching") return s.coaching_minutes ?? [];
   return s[metric] ?? [];
 }
@@ -204,7 +206,7 @@ function base(metric: ReportMetric, points: Point[]): Pick<MetricReport, "metric
 
 function shortMetric(metric: ReportMetric, input: ReportInput): MetricReport {
   const spec = REPORT_METRICS[metric]; const end = lastDay(metric, input.today); const from = addDays(end, -6);
-  const points = pointsFor(metric, input.series, from, (p) => within(p, from, end).length >= MIN_DAYS.short);
+  const points = pointsFor(metric, input.series, from, from, (p) => within(p, from, end).length >= MIN_DAYS.short);
   const { value, n } = summarise(metric, points, from, end, input);
   const need = metric === "teaching" ? MIN_TEACHING_DAYS.short : MIN_DAYS.short;
   const daily = new Map(within(points, from, end).map((p) => [p.date, p.value]));
@@ -252,7 +254,7 @@ function shortMetric(metric: ReportMetric, input: ReportInput): MetricReport {
 function trendMetric(stage: "mid" | "long", metric: ReportMetric, input: ReportInput): MetricReport {
   const spec = REPORT_METRICS[metric]; const end = lastDay(metric, input.today);
   const need = metric === "teaching" ? MIN_TEACHING_DAYS[stage] : MIN_DAYS[stage]; const ranges = bucketRanges(stage, end);
-  const points = pointsFor(metric, input.series, ranges[0]!.from, (p) => {
+  const points = pointsFor(metric, input.series, ranges[0]!.from, ranges.at(-2)!.from, (p) => {
     const full = ranges.map((r) => within(p, r.from, r.to).length >= need);
     return full.filter(Boolean).length >= 2 && full.slice(-2).some(Boolean);
   });
@@ -274,8 +276,8 @@ function trendMetric(stage: "mid" | "long", metric: ReportMetric, input: ReportI
   const tail = buckets.slice(-2);
   if (!tail.some((b) => b.value !== null)) {
     out.ready = false;
-    const most = Math.max(...tail.map((b) => b.n));
-    if (most) { out.reading = `中间断过一段，最近只有 ${most} 天`; out.unlock = `再有 ${need - most} 天就能继续看变化`; return out; }
+    const lately = tail[0]!.n + tail[1]!.n; // new days only ever count towards the running week or month
+    if (lately) { out.reading = `最近记录偏少，只有 ${lately} 天`; out.unlock = `这${stage === "mid" ? "周" : "个月"}再有 ${need - tail[1]!.n} 天就能继续看变化`; return out; }
     const stop = points.filter((p) => p.date <= end).at(-1)?.date ?? valid.at(-1)!.to;
     out.reading = `数据只到 ${Number(stop.slice(5, 7))} 月 ${Number(stop.slice(8))} 日，这是当时的平均`; out.unlock = "恢复记录后就能继续看变化";
     return out;

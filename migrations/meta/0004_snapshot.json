@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "26d6ef2b-b07c-4315-a0dc-273380c16481",
+  "id": "de5d0679-adee-4a13-8740-1f9e9f779592",
   "prevId": "8734b0e8-f465-44ea-b45c-265a4c00ea24",
   "tables": {
     "app_grants": {
@@ -988,6 +988,13 @@
         }
       },
       "indexes": {
+        "idx_obs_batch": {
+          "name": "idx_obs_batch",
+          "columns": [
+            "batch_id"
+          ],
+          "isUnique": false
+        },
         "idx_obs_dedup": {
           "name": "idx_obs_dedup",
           "columns": [

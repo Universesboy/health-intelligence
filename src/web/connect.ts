@@ -57,7 +57,7 @@ export function haeDeepLink(o: DeepLinkOptions): string {
     ["exportversion", "v2"],
     ["period", o.kind === "today" ? "today" : "previous7days"],
     ["requesttimeout", "120"],
-    ["batchrequests", "true"] /* a long history arrives in several uploads instead of one too large */,
+    ["batchrequests", "false"],
     ["headers", list(headers)],
   ];
   if (o.kind !== "workouts") {
@@ -90,7 +90,8 @@ interface HaeState {
   active: { id: string; name: string; created_at: string; last_seen_at: string | null }[];
   lastSeen: string | null;
   lastProcessed: string | null;
-  /** The newest upload with measurements held whole-week totals instead of hours or days (ingest_batches.grouping). */
+  /** An upload of the last sync day held whole-week totals (ingest_batches.grouping). Several automations take turns,
+   *  so the newest upload alone proves nothing; the notice therefore stays up to a day after the setting is fixed. */
   coarse: boolean;
 }
 
@@ -105,8 +106,9 @@ export async function haeState(db: D1Database): Promise<HaeState> {
     `SELECT MAX(b.received_at) AS t FROM ingest_batches b JOIN sources s ON s.id = b.source_id
      WHERE s.kind = 'health_auto_export' AND b.status = 'processed'`);
   const coarse = await one<{ bad: number }>(db,
-    `SELECT b.grouping = 'coarse' AS bad FROM ingest_batches b JOIN sources s ON s.id = b.source_id
-     WHERE s.kind = 'health_auto_export' AND b.status = 'processed' AND b.grouping <> 'empty' ORDER BY b.received_at DESC LIMIT 1`);
+    `SELECT COUNT(*) AS bad FROM ingest_batches b JOIN sources s ON s.id = b.source_id
+     WHERE s.kind = 'health_auto_export' AND b.grouping = 'coarse' AND b.received_at > ?`,
+    new Date(Date.parse(done?.t ?? new Date().toISOString()) - 86_400_000).toISOString());
   return { active, lastSeen, lastProcessed: done?.t ?? null, coarse: Boolean(coarse?.bad) };
 }
 
@@ -144,14 +146,14 @@ const TROUBLESHOOT = `<details class="trouble"><summary>${icon("info", 16)} 没�
 
 const HISTORY_STEPS = `<p>手表里已有的历史传上来后，中期和长期报告马上就有内容，不用再等几周。</p><ol class="plain">
 <li>在 Health Auto Export 打开「Coach Health 健康数据」自动化。</li>
-<li>点 <b>Export Existing Data</b>，选 <b>Manual Upload</b>。</li>
+<li>选 <b>Manual Upload</b>。</li>
 <li>Start 选你想要的最早日期（建议一次半年，数据多时更稳），End 选今天，点 <b>Begin Export</b>。</li>
 <li>每段传完后再选下一段。重复上传不会产生重复数据。</li>
 </ol>
 <p class="hint">也可以继续用 <a href="/import">文件导入</a>：手动导出 JSON 文件后上传。</p>`;
 
 const GROUPING_FIX = `<div class="notice" id="grouping">${icon("alert", 18)}<div><strong>把汇总粒度改成“小时”（Hours）</strong><br>
-<span class="small muted">最近一次发来的是整周合计（例如“一天 9 万步”），所以步数、心率等没有用在分析里，睡眠不受影响。在 Health Auto Export 打开「Coach Health 健康数据」自动化，把数据汇总（Aggregation / Time Grouping）改成 Hours，保存后手动运行一次。</span></div></div>`;
+<span class="small muted">最近一天收到过整周合计（例如“一天 9 万步”），所以步数、心率等没有用在分析里，睡眠不受影响。在 Health Auto Export 逐个打开 Coach Health 的自动化，把数据汇总（Aggregation / Time Grouping）改成 Hours，保存后手动运行一次。改好后，这条提示最多一天内消失。</span></div></div>`;
 
 const KEEP_ALIVE = `<ul class="plain">
 <li>设置 → 通用 → <b>后台 App 刷新</b>：打开 Health Auto Export。</li>
@@ -263,7 +265,7 @@ ${TROUBLESHOOT}
 <label class="field">URL<input readonly value="${esc(url)}" onclick="this.select()"></label>
 <label class="field">Header：Authorization<input readonly value="Bearer ${esc(token)}" onclick="this.select()"></label>
 ${access ? '<p class="small muted">还需要 CF-Access-Client-Id 和 CF-Access-Client-Secret 两个请求头，一键链接里已包含。</p>' : ""}
-<p class="small muted">Format：JSON · Export Version 2 · Summarize Data 打开 · Aggregation：Hours · Period：Previous 7 Days · Sync：每 1 小时 · Batch Requests 打开。要看到今天的数据，再建一个一样的，Period 选 Today。</p></details>
+<p class="small muted">Format：JSON · Export Version 2 · Summarize Data 打开 · Aggregation：Hours · Period：Previous 7 Days · Sync：每 1 小时。要看到今天的数据，再建一个一样的，Period 选 Today。</p></details>
 ${statusPoller(now)}`, { path: "/connect", subtitle: "设置" }));
   });
 
